@@ -8,25 +8,14 @@
 import esbuild from 'esbuild';
 import { randomUUID } from 'crypto';
 import path from 'path';
-import { pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
 // Synchronous fs on purpose: the publish check parses the checked commit's
 // schemas here, and under Bun 1.3.x on macOS an fs/promises call made while
 // child processes come and go can lose its completion (CLAUDE.md).
 import fs from 'fs';
 import zodToJsonSchema from 'zod-to-json-schema';
 import { isKeyedCollection } from './file-loader-items.js';
-
-/** zod 3 has no .meta(): its reference() stand-in carries this description. */
-const REFERENCE_DESCRIPTION_PREFIX = 'astroadmin-reference:';
-
-/**
- * zod 3 only: the _def keys the reference() and image() stand-ins set, which
- * survive .describe() (it copies _def) where a description would not.
- * toJsonSchema's zod 3 path turns them into referenceCollection and
- * IMAGE_MARKER (markZod3StandIns).
- */
-const ZOD3_REFERENCE_KEY = 'astroadminReferenceCollection';
-const ZOD3_IMAGE_KEY = 'astroadminImage';
+import { IMAGE_KEY, REFERENCE_KEY } from './schema-stand-ins.js';
 
 /**
  * The keywords this parser adds to the JSON Schema: IMAGE_MARKER (Astro's
@@ -72,36 +61,35 @@ function isObjectFile(projectRoot, loaderFilePath) {
   }
 }
 
+const STAND_INS_PATH = fileURLToPath(new URL('./schema-stand-ins.js', import.meta.url));
+
 /**
- * Minimal shim for astro:content virtual module.
- * astro:content just re-exports zod and provides defineCollection.
+ * What the config's bundle is built around: the zod Astro uses and the site's
+ * own (resolveZod), and the image() and reference() stand-ins made from them.
+ */
+const STAND_INS_SHIM = `
+import { z as astroZod } from 'virtual:astro-zod';
+import { z as siteZod } from 'virtual:site-zod';
+import { createStandIns } from ${JSON.stringify(STAND_INS_PATH)};
+export { astroZod };
+export const standIns = createStandIns(astroZod, siteZod);
+`;
+
+/**
+ * Minimal shim for astro:content virtual module: Astro's own zod, as Astro
+ * exports it, defineCollection and reference().
  */
 const ASTRO_CONTENT_SHIM = `
-import { z } from 'zod';
-export { z };
+import { astroZod, standIns } from 'virtual:stand-ins';
+export { astroZod as z };
 export const defineCollection = (config) => config;
-// Astro's reference() is a zod schema over an entry id. It must be one here
-// too: a plain object made toJSONSchema throw for the whole site. It accepts
-// what Astro's own accepts (astro/dist/content/runtime.js createReference): a
-// string id, a number, or a lookup object {collection, id} / {collection,
-// slug} naming THIS collection. Content validation runs entries through this
-// schema, so a narrower one would warn about values the build takes.
-// The target collection rides along as JSON Schema metadata (zod 4 .meta()),
-// or, for zod 3, on the schema's _def (which .describe() copies) and in the
-// description; see annotateReferences, which also collapses the union to a
-// string field for the editor.
-export const reference = (collection) => {
-  const lookup = (key) => z.object({ [key]: z.string(), collection: z.string() });
-  const shapes = z.union([z.string(), z.number(), lookup('id'), lookup('slug')]).superRefine((value, ctx) => {
-    if (typeof value === 'object' && value !== null && value.collection !== collection) {
-      ctx.addIssue({ code: 'custom', message: 'Reference to ' + collection + ' invalid. Expected ' + collection + '. Received ' + value.collection + '.' });
-    }
-  });
-  if (typeof shapes.meta === 'function') return shapes.meta({ referenceCollection: collection });
-  const described = shapes.describe('${REFERENCE_DESCRIPTION_PREFIX}' + collection);
-  described._def.${ZOD3_REFERENCE_KEY} = collection;
-  return described;
-};
+export const reference = standIns.reference;
+`;
+
+/** The bundle's entry: the site's config, and the stand-ins it was built with. */
+const entryShim = (configPath) => `
+export * from ${JSON.stringify(configPath)};
+export { standIns as __standIns } from 'virtual:stand-ins';
 `;
 
 /**
@@ -163,21 +151,39 @@ export async function parseAstroSchemas(projectRoot) {
   let result;
   try {
     result = await esbuild.build({
-      entryPoints: [configPath],
+      stdin: { contents: entryShim(configPath), resolveDir: path.dirname(configPath), loader: 'js' },
       bundle: true,
       write: false,
       format: 'esm',
       platform: 'node',
       target: 'node18',
-      // Tell esbuild where to find node_modules (for zod resolution)
+      // Where to look for a package that a file outside the project imports.
       nodePaths: [path.join(projectRoot, 'node_modules')],
       plugins: [
         {
           name: 'astro-shims',
           setup(build) {
-            // Resolve 'zod' to the project's node_modules
-            build.onResolve({ filter: /^zod$/ }, () => ({
-              path: path.join(projectRoot, 'node_modules', 'zod', 'index.js'),
+            // A bare 'zod' is left to resolve from the file importing it, as
+            // the site's build resolves it: the site's own (hoisted above the
+            // site or not), and Astro's for astro/zod.
+            const resolveZod = async (...specifiers) => {
+              for (const specifier of specifiers) {
+                const found = await build.resolve(specifier, { resolveDir: projectRoot, kind: 'import-statement' });
+                if (found.errors.length === 0) return { path: found.path };
+              }
+              return { errors: [{ text: 'zod is not installed: neither astro/zod nor zod could be resolved' }] };
+            };
+            build.onResolve({ filter: /^virtual:astro-zod$/ }, () => resolveZod('astro/zod', 'zod'));
+            build.onResolve({ filter: /^virtual:site-zod$/ }, () => resolveZod('zod', 'astro/zod'));
+
+            build.onResolve({ filter: /^virtual:stand-ins$/ }, () => ({
+              path: 'virtual:stand-ins',
+              namespace: 'stand-ins-shim',
+            }));
+            build.onLoad({ filter: /.*/, namespace: 'stand-ins-shim' }, () => ({
+              contents: STAND_INS_SHIM,
+              loader: 'js',
+              resolveDir: projectRoot,
             }));
 
             // Intercept astro:content import
@@ -253,27 +259,12 @@ export async function parseAstroSchemas(projectRoot) {
       );
     }
 
-    // The image helper must be built with the zod the config's `zod` and
-    // `astro:content` resolve to (the bundle's onResolve above), or a zod 3
-    // site gets a zod 4 stand-in inside its zod 3 object and the field drops
-    // out of the JSON Schema. Falls back to astroadmin's own zod.
-    let z;
-    try {
-      ({ z } = await import(pathToFileURL(path.join(projectRoot, 'node_modules', 'zod', 'index.js')).href));
-    } catch {
-      ({ z } = await import('zod'));
-    }
-
-    // Astro's image() stands in as a string schema (the real one validates an
-    // import path and returns image metadata), marked with IMAGE_MARKER.
-    const imageHelper = () => {
-      const imagePath = z.string();
-      if (typeof imagePath.meta === 'function') {
-        return imagePath.meta({ [IMAGE_MARKER]: true, description: 'Image path' });
-      }
-      const described = imagePath.describe('Image path');
-      described._def[ZOD3_IMAGE_KEY] = true;
-      return described;
+    // Built with the zods in the bundle, so they fit the config's schemas.
+    const standIns = module.__standIns;
+    const { image: imageHelper, zod4Copies } = standIns;
+    standIns.serialize = (schema) => {
+      const { $schema, ...jsonSchema } = toJsonSchema(schema, zod4Copies);
+      return jsonSchema;
     };
 
     // Convert each collection's Zod schema to JSON Schema
@@ -327,11 +318,11 @@ export async function parseAstroSchemas(projectRoot) {
 
       try {
         // Convert Zod schema to JSON Schema (zod 3 and zod 4 — see toJsonSchema)
-        const jsonSchema = toJsonSchema(zodSchema);
+        const jsonSchema = toJsonSchema(zodSchema, zod4Copies);
         if (loaderType === 'file' && !isObjectFile(projectRoot, loaderFilePath)) markFileEntryId(jsonSchema);
 
         // Find discriminated unions for block UI
-        const discriminatedUnions = findDiscriminatedUnions(zodSchema);
+        const discriminatedUnions = findDiscriminatedUnions(zodSchema, zod4Copies);
 
         // Mark every reference field with its target collection, in the
         // entry schema and in each block's own schema (the block editor
@@ -385,6 +376,7 @@ export async function parseAstroSchemas(projectRoot) {
  * These are used for the block editor UI.
  *
  * @param {Object} schema - Zod schema
+ * @param {Object[]} zod4Copies - see toJsonSchema
  * @param {string[]} path - Current path in schema
  * @returns {Array} - List of discriminated unions found
  */
@@ -414,9 +406,19 @@ export async function parseAstroSchemas(projectRoot) {
  *                             It is also marked `x-astroadmin-date: true` (zod 3:
  *                             markZod3StandIns), the only thing that tells it from
  *                             a string with a date format (z.iso.date()).
+ *                             The image() and reference() stand-ins are marked
+ *                             here too, from their definition's keys, which
+ *                             every schema derived from them keeps.
+ *
+ * @param {Object} zodSchema
+ * @param {Object[]} zod4Copies - the zod 4 copies in the bundle (Astro's, and
+ *   the site's own when that is another). Some releases keep their own
+ *   descriptions and .meta() per copy, so what a serialiser does not find in
+ *   its own is looked for in the other's
  */
-function toJsonSchema(zodSchema) {
+function toJsonSchema(zodSchema, zod4Copies) {
   if (typeof zodSchema?.toJSONSchema === 'function') {
+    const registries = [...new Set(zod4Copies.map((z) => z.globalRegistry))];
     return zodSchema.toJSONSchema({
       reused: 'inline',
       unrepresentable: 'any',
@@ -427,6 +429,18 @@ function toJsonSchema(zodSchema) {
           ctx.jsonSchema.format = 'date';
           ctx.jsonSchema[DATE_MARKER] = true;
         }
+        if (registries.length > 1) {
+          for (const registry of registries) {
+            const { id, ...metadata } = registry.get(ctx.zodSchema) ?? {};
+            for (const [key, value] of Object.entries(metadata)) ctx.jsonSchema[key] ??= value;
+          }
+        }
+        const definition = ctx.zodSchema?._zod?.def;
+        if (definition?.[IMAGE_KEY] === true) {
+          ctx.jsonSchema[IMAGE_MARKER] = true;
+          ctx.jsonSchema.description ??= 'Image path';
+        }
+        if (definition?.[REFERENCE_KEY]) ctx.jsonSchema.referenceCollection = definition[REFERENCE_KEY];
       },
     });
   }
@@ -442,8 +456,7 @@ function toJsonSchema(zodSchema) {
  * wrappers (optional, nullable, default, catch, effects, branded, readonly,
  * lazy, a pipeline's input), union and discriminated-union branches,
  * intersections, objects, records, arrays and tuples. zod 4 needs none of
- * this: its serializer's override marks a date wherever it sits, and .meta()
- * carries the stand-ins' marks.
+ * this: its serializer's override marks each node wherever it sits.
  *
  * A walk rather than zod-to-json-schema's postProcess hook: its nullable
  * conversion of a primitive (`image().nullable()` -> `{type: ['string',
@@ -455,10 +468,13 @@ function markZod3StandIns(zodSchema, jsonNode, depth = 0) {
   const def = zodSchema?._def;
   if (!def || !jsonNode || typeof jsonNode !== 'object' || depth > 64) return;
   const next = (childSchema, childNode) => markZod3StandIns(childSchema, childNode, depth + 1);
-  if (def[ZOD3_IMAGE_KEY] === true) jsonNode[IMAGE_MARKER] = true;
-  if (typeof def[ZOD3_REFERENCE_KEY] === 'string') {
+  if (def[IMAGE_KEY] === true) {
+    jsonNode[IMAGE_MARKER] = true;
+    jsonNode.description ??= 'Image path';
+  }
+  if (typeof def[REFERENCE_KEY] === 'string') {
     // The stand-in's own union is collapsed by annotateReferences.
-    jsonNode.referenceCollection = def[ZOD3_REFERENCE_KEY];
+    jsonNode.referenceCollection = def[REFERENCE_KEY];
     return;
   }
   // Branches of a union-like node, paired with the zod schemas by position.
@@ -605,7 +621,7 @@ function zodLiteralValue(node) {
   return node.def.value;
 }
 
-function findDiscriminatedUnions(schema, currentPath = []) {
+function findDiscriminatedUnions(schema, zod4Copies, currentPath = []) {
   const unions = [];
 
   const node = zodInternals(schema);
@@ -631,7 +647,7 @@ function findDiscriminatedUnions(schema, currentPath = []) {
           // Convert the option schema to JSON Schema
           let optionSchema;
           try {
-            optionSchema = toJsonSchema(option);
+            optionSchema = toJsonSchema(option, zod4Copies);
           } catch {
             optionSchema = { type: 'object' };
           }
@@ -656,18 +672,18 @@ function findDiscriminatedUnions(schema, currentPath = []) {
   if (kind === 'object') {
     const shape = zodObjectShape(node);
     for (const [key, value] of Object.entries(shape)) {
-      unions.push(...findDiscriminatedUnions(value, [...currentPath, key]));
+      unions.push(...findDiscriminatedUnions(value, zod4Copies, [...currentPath, key]));
     }
   }
 
   // Recurse into arrays
   if (kind === 'array') {
-    unions.push(...findDiscriminatedUnions(zodArrayElement(node), [...currentPath, '[]']));
+    unions.push(...findDiscriminatedUnions(zodArrayElement(node), zod4Copies, [...currentPath, '[]']));
   }
 
   // Recurse into optionals, nullables and defaults (single inner type)
   if (kind === 'optional' || kind === 'nullable' || kind === 'default') {
-    unions.push(...findDiscriminatedUnions(node.def.innerType, currentPath));
+    unions.push(...findDiscriminatedUnions(node.def.innerType, zod4Copies, currentPath));
   }
 
   return unions;
@@ -740,15 +756,6 @@ export function resolveCollectionName(base, declaredCollections) {
   return candidates.find((name) => declaredCollections.has(name)) || null;
 }
 
-/** The collection a reference() stand-in names: zod 4 metadata, or the zod 3 description. */
-function referenceTarget(node) {
-  if (typeof node.referenceCollection === 'string') return node.referenceCollection;
-  if (typeof node.description === 'string' && node.description.startsWith(REFERENCE_DESCRIPTION_PREFIX)) {
-    return node.description.slice(REFERENCE_DESCRIPTION_PREFIX.length);
-  }
-  return null;
-}
-
 /**
  * A reference() stand-in's JSON Schema (anyOf string | number | lookup
  * objects, or a type list) as `{type: 'string'}`, keeping its own keywords
@@ -778,13 +785,13 @@ function collapseReferenceUnion(node) {
 function annotateReferences(node, declaredCollections, name = '') {
   if (!node || typeof node !== 'object') return;
 
-  const target = referenceTarget(node);
-  if (target) {
+  // Set by toJsonSchema or markZod3StandIns, from the stand-in's definition.
+  const target = node.referenceCollection;
+  if (typeof target === 'string') {
     // The stand-in is a union of every shape Astro accepts; the editor edits
     // it as one string id (ui/form-generator.js keeps a stored number or
     // lookup object in its shape until the editor picks another entry).
     collapseReferenceUnion(node);
-    if (node.description === `${REFERENCE_DESCRIPTION_PREFIX}${target}`) delete node.description;
     if (declaredCollections.has(target)) node.referenceCollection = target;
     else delete node.referenceCollection;
     return;
