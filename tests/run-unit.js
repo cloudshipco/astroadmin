@@ -17,11 +17,12 @@
  *
  * A file has 5 minutes (15 for a slow one), or ASTROADMIN_TEST_TIMEOUT_MS.
  *
- * Fast tests build no more than a trivial site. Three need a browser:
+ * Fast tests build no more than a trivial site. Five need a browser:
  * image-serving checks in Chromium that an uploaded SVG runs no script, and
  * fails (never skips) without one, image-focal-browser drives the library's
- * focal point panel, and image-crop-preview-browser measures the crop
- * previews. All use CHROMIUM_PATH, else a headless shell in Playwright's cache
+ * focal point panel, image-crop-preview-browser measures the crop previews,
+ * new-entry-browser creates entries, blocks and cards in the dashboard, and
+ * media-warnings reads the panel of location warnings. All use CHROMIUM_PATH, else a headless shell in Playwright's cache
  * (tests/chromium-path.js); get one with
  * `npx playwright-core install chromium-headless-shell`.
  */
@@ -38,6 +39,9 @@ const FAST_TESTS = [
   'image-crop-preview-browser', 'image-focal-browser', 'image-serving',
   'git-paths-commit', 'git-nested-repos', 'publish-filters',
   'check-helper', 'run-files',
+  'git-commit-route', 'media-location', 'media-metadata', 'new-entry-browser', 'media-warnings',
+  'schema-parser-isolation', 'two-zods', 'nested-dates', 'file-object-collection',
+  'single-entry', 'card-blocks', 'plain-warnings', 'unrendered-keys',
   'content-files', 'content-round-trip', 'serializer-fidelity', 'save-body', 'save-order',
   'file-entry-id', 'file-entry-keys', 'export-files', 'import-files',
   'form-generator', 'collection-label', 'extract-fields', 'untouched-fields', 'untouched-structure',
@@ -77,7 +81,7 @@ const DB_TESTS = ['content-store', 'loader', 'schema-parser-db', 'loader-node'];
 const SERIAL_REASONS = {
   'cli-dev': 'fixed ports 3727, 3728, 4727 and 4729',
   'component-preview': 'fixed ports 4728 and 4729 (4729 is cli-dev\'s too)',
-  'dev-toolbar': 'fixed ports 3741 and 4741-4745',
+  'dev-toolbar': 'fixed ports 3741 and 4741-4749',
   'doctor-publish': 'asserts that a scan is cut off within 500-1000 ms',
 };
 

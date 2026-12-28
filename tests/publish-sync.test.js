@@ -553,7 +553,8 @@ try {
     await upload.response.catch(() => {});
     assert.equal((await save('home', 'Home (after abandoned upload)')).status, 200);
     const publishing = publish();
-    assert.ok(!(await stillPending(publishing, 5000)), 'publish is not held up by the abandoned upload');
+    // A stranded hold never ends, so the limit only has to outlast a slow machine.
+    assert.ok(!(await stillPending(publishing, 60000)), 'publish is not held up by the abandoned upload');
     assert.equal((await publishing).status, 200);
     assert.deepEqual(siteImages().filter((name) => !imagesBefore.has(name)), [], 'nothing from it in the site');
     const deadline = Date.now() + 3000;

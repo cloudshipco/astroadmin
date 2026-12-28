@@ -180,11 +180,15 @@ try {
   });
 
   await check('GET /api/images/entry-file: a file it cannot open', async () => {
-    // Refused before sendFile (resolving the unreadable file fails the
-    // containment check): a fixed 400, nothing of the path.
+    // Bun up to 1.4 cannot resolve an unreadable file, so the containment
+    // check refuses it; later ones can, and opening it then fails.
     const response = await request('/api/images/entry-file?collection=posts&slug=a&path=./locked.png');
-    assert.equal(response.status, 400, response.body);
-    assert.deepEqual(response.json, { success: false, error: 'That image is outside the project\'s image folders' });
+    const refusals = {
+      400: 'That image is outside the project\'s image folders',
+      500: 'Failed to read the image',
+    };
+    assert.ok(Object.hasOwn(refusals, response.status), `${response.status} ${response.body}`);
+    assert.deepEqual(response.json, { success: false, error: refusals[response.status] });
     assertNoServerPath('entry-file', response.body);
   });
 
