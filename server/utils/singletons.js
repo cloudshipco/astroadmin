@@ -1,0 +1,114 @@
+/**
+ * Single-entry collections (#106): a collection the site reads as exactly one
+ * entry (its settings, a banner). A second entry is never read, and deleting
+ * the one there is breaks the build or silently turns a feature off.
+ *
+ * The one place that rule lives. The collections API sends its result to the
+ * editor (which entry may be created or deleted), and the content API refuses
+ * by it, so a hidden button is never the only guard.
+ *
+ * A collection is single-entry when
+ *   - it is a file() collection whose schema pins the entry's identity with a
+ *     literal: `id: z.literal('site-settings')`, or, where entries are keyed
+ *     by slug, `slug: z.literal(...)` with no `id` declared (Astro's file()
+ *     loader keys an entry by `id ?? slug`). No other entry can be valid; or
+ *   - `singletons` in astroadmin.config.js names it (any loader).
+ */
+
+import { getConfig } from '../config.js';
+import { loadSchemas } from './collections.js';
+import { listSlugs } from './content.js';
+
+export const CREATE_REFUSED = 'This collection holds one entry only, so another cannot be added.';
+export const DELETE_REFUSED = 'This entry cannot be deleted: the site always needs it.';
+
+/**
+ * @typedef {Object} Singleton
+ * @property {string|null} entryId - the one entry's fixed name, or null when
+ *   only the config says the collection holds one entry
+ * @property {boolean} canCreate - whether the entry is missing and may be made
+ * @property {string[]} keep - the entries that may not be deleted. A stray
+ *   entry beside the fixed one can be; where no name is fixed, any can be
+ *   until one is left.
+ */
+
+/**
+ * The entry name a file() collection's schema pins, or null. Only a literal
+ * the schema applies to every entry counts: beside a declared `slug`, an
+ * optional `id` could be left out and the entry keyed by its slug.
+ * @param {Object|undefined} collectionSchema - one value of loadSchemas()
+ * @returns {string|null}
+ */
+export function pinnedEntryId(collectionSchema) {
+  if (collectionSchema?.loaderType !== 'file') return null;
+  const properties = collectionSchema.schema?.properties || {};
+  const required = collectionSchema.schema?.required || [];
+  const identityKey = Object.hasOwn(properties, 'id') ? 'id' : 'slug';
+  if (identityKey === 'id' && Object.hasOwn(properties, 'slug') && !required.includes('id')) return null;
+  const pinned = Object.hasOwn(properties, identityKey) ? properties[identityKey]?.const : undefined;
+  return pinned === undefined || pinned === null || pinned === '' ? null : String(pinned);
+}
+
+// Names already warned about, so a typo is reported once, not per request.
+const warnedNames = new Set();
+
+/** The collections `singletons` names that the content config declares. */
+function configuredSingletons(fullConfig, schemas) {
+  const names = fullConfig.singletons;
+  if (!Array.isArray(names)) return [];
+  for (const name of names) {
+    if (Object.hasOwn(schemas, name) || warnedNames.has(name)) continue;
+    warnedNames.add(name);
+    console.warn(`⚠️  astroadmin.config.js: singletons names ${JSON.stringify(name)}, which is not a declared collection`);
+  }
+  return names;
+}
+
+/**
+ * What may be created and deleted in a single-entry collection, given the
+ * entries it holds, or null for any other collection.
+ * @param {string} collection
+ * @param {string[]} [entries] - its entry slugs, when already listed
+ * @returns {Promise<Singleton|null>}
+ */
+export async function singletonOf(collection, entries = null) {
+  let schemas;
+  try {
+    schemas = await loadSchemas();
+  } catch {
+    return null; // every other path reports a config that cannot be read
+  }
+  if (!Object.hasOwn(schemas, collection)) return null;
+  const entryId = pinnedEntryId(schemas[collection]);
+  if (entryId === null && !configuredSingletons(await getConfig(), schemas).includes(collection)) return null;
+
+  const slugs = entries ?? await listSlugs(collection);
+  if (entryId !== null) {
+    const exists = slugs.includes(entryId);
+    return { entryId, canCreate: !exists, keep: exists ? [entryId] : [] };
+  }
+  return { entryId: null, canCreate: slugs.length === 0, keep: slugs.length === 1 ? [...slugs] : [] };
+}
+
+/**
+ * Why a save would add an entry a single-entry collection may not hold, or
+ * null. Saving an entry already there (a stray one, a translation) is allowed.
+ * @returns {Promise<string|null>}
+ */
+export async function createRefusal(collection, slug) {
+  const slugs = await singletonSlugs(collection);
+  if (slugs === null || slugs.includes(slug)) return null;
+  const { entryId, canCreate } = await singletonOf(collection, slugs);
+  return canCreate && (entryId === null || entryId === slug) ? null : CREATE_REFUSED;
+}
+
+/** Why an entry may not be deleted, or null. */
+export async function deleteRefusal(collection, slug) {
+  const singleton = await singletonOf(collection);
+  return singleton?.keep.includes(slug) ? DELETE_REFUSED : null;
+}
+
+/** A single-entry collection's slugs; null, without listing, for any other. */
+async function singletonSlugs(collection) {
+  return (await singletonOf(collection, [])) === null ? null : listSlugs(collection);
+}

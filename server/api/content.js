@@ -15,6 +15,7 @@ import { validateStoredEntry, dropRefusedBlanks } from '../utils/content-validat
 import { loadSchemas } from '../utils/collections.js';
 import { getConfig } from '../config.js';
 import { isContentPathError } from '../utils/glob-files.js';
+import { createRefusal, deleteRefusal } from '../utils/singletons.js';
 
 const router = express.Router();
 
@@ -228,6 +229,10 @@ router.post('/:collection/:slug', async (req, res) => {
       });
     }
 
+    // A single-entry collection takes no second entry (#106).
+    const refusal = await createRefusal(collection, slug);
+    if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
+
     // Write content
     const result = await writeContent(collection, slug, {
       data: await dataToWrite(collection, data, req.body.blankOptionals),
@@ -319,6 +324,9 @@ router.delete('/:collection/:slug', async (req, res) => {
   try {
     const { collection, slug } = req.params;
     const locale = await getLocaleFromRequest(req);
+
+    const refusal = await deleteRefusal(collection, slug);
+    if (refusal) return res.status(409).json({ success: false, error: 'Entry not deleted', message: refusal });
 
     const result = await deleteContent(collection, slug, locale);
 
