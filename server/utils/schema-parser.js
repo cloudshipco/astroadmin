@@ -444,7 +444,10 @@ function toJsonSchema(zodSchema, zod4Copies) {
       },
     });
   }
-  const jsonSchema = zodToJsonSchema(zodSchema, { $refStrategy: 'none', errorMessages: true });
+  // Only a .strict() object is closed (additionalProperties: false). The
+  // package closes a plain z.object() too, which accepts other keys and strips
+  // them: a save then dropped keys the site allows, as zod 4's did not.
+  const jsonSchema = zodToJsonSchema(zodSchema, { $refStrategy: 'none', errorMessages: true, removeAdditionalStrategy: 'strict' });
   markZod3StandIns(zodSchema, jsonSchema);
   return jsonSchema;
 }
