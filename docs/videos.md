@@ -94,8 +94,8 @@ it from a small script:
   FOLDER is followed, so a deploy layout such as
   `releases/N/public/images -> /srv/shared/images` builds. A `?query` or
   `#t=5` after a local video or poster path is not part of the file name: the
-  file is checked without it, and it is kept on the URL (on the optimised
-  poster too). In `astro dev` a
+  file is checked without it, and it is kept on the video's URL. An optimised
+  poster's URL drops it, as `CmsImage`'s do. In `astro dev` a
   file uploaded after the server started is used as it is.
 - A local path is served under the site's `base`: `/images/loop.mp4` is
   requested as `/blog/images/loop.mp4` with `base: '/blog'`.

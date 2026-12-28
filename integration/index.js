@@ -4,6 +4,8 @@
  * Provides:
  * 1. Component preview route for non-page collections (testimonials, team, etc.)
  * 2. Block focus script for scrolling to blocks when clicked in admin panel
+ * 3. In a build: the originals of public/images/ that CmsImage and CmsVideo
+ *    look up stay out of the output (library-images-plugin.js)
  *
  * Usage:
  *   import astroadmin from 'astroadmin/integration';
@@ -16,6 +18,7 @@
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import path from 'path';
+import { libraryImagesPlugin } from './library-images-plugin.js';
 
 /**
  * Whether this `astro dev` is the preview AstroAdmin runs for its editor.
@@ -44,6 +47,20 @@ export function isAstroAdminPreview(siteRoot, env = process.env) {
   };
   const rootPath = siteRoot instanceof URL ? fileURLToPath(siteRoot) : String(siteRoot);
   return canonical(projectRoot) === canonical(rootPath);
+}
+
+/**
+ * The host the editor's browser asks the preview for, from the admin's own
+ * merged configuration (`preview.url`, else PREVIEW_URL), so it is the URL the
+ * admin puts in its iframe. Imported only in the preview AstroAdmin runs:
+ * server/config.js reads the project root from the environment.
+ *
+ * @returns {Promise<string|undefined>} undefined when the URL is not a URL
+ */
+async function previewHost() {
+  const { getConfig } = await import('../server/config.js');
+  const { preview } = await getConfig();
+  return URL.canParse(preview.url) ? new URL(preview.url).hostname : undefined;
 }
 
 /**
@@ -217,11 +234,16 @@ export const adminPreviewScript = `
  */
 export default function astroadminIntegration(options = {}) {
   const { enabled = true, devToolbar = false } = options;
+  let resolved; // what astro:config:done says, for the build's Vite plugin
 
   return {
     name: 'astroadmin',
     hooks: {
-      'astro:config:setup': ({ config, updateConfig, injectRoute, injectScript, command, logger }) => {
+      'astro:config:setup': async ({ config, updateConfig, injectRoute, injectScript, command, logger }) => {
+        if (command === 'build' && enabled) {
+          updateConfig({ vite: { plugins: [libraryImagesPlugin(() => resolved)] } });
+        }
+
         // Only inject in dev mode
         if (command !== 'dev') {
           return;
@@ -242,6 +264,20 @@ export default function astroadminIntegration(options = {}) {
           updateConfig({ devToolbar: { enabled: false } });
         }
 
+        // Behind a proxy the preview is asked for by its public host, which
+        // Vite refuses unless it is listed (#27). Add exactly that host to
+        // the site's own list (Vite's merge appends). A site that set `true`
+        // allows every host already.
+        const allowsEveryHost = config.vite?.server?.allowedHosts === true || config.server?.allowedHosts === true;
+        if (!allowsEveryHost && isAstroAdminPreview(config.root)) {
+          try {
+            const host = await previewHost();
+            if (host !== undefined) updateConfig({ vite: { server: { allowedHosts: [host] } } });
+          } catch (error) {
+            logger.warn(`The preview host was not added to vite.server.allowedHosts: ${error.message}`);
+          }
+        }
+
         // Inject block focus script into all pages
         injectScript('page', adminPreviewScript);
 
@@ -256,6 +292,9 @@ export default function astroadminIntegration(options = {}) {
           pattern: '/component-preview/[block]/[...slug]',
           entrypoint: previewRoutePath,
         });
+      },
+      'astro:config:done': ({ config, buildOutput }) => {
+        resolved = { config, buildOutput };
       },
     },
   };

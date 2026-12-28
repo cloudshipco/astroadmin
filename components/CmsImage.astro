@@ -10,9 +10,12 @@
  * AVIF advisory GHSA-26w7-cxv4-gfx2. See docs/optimised-images.md.
  *
  * - `/images/<path>` resolves by exact path to the key `/public/images/<path>`
- *   of a root-absolute LAZY glob (Vite resolves it against the consuming
- *   site's root, even from inside node_modules). Only the entries actually
- *   rendered are imported. Extensions match in any case (`.JPG`).
+ *   of a root-absolute LAZY glob (library-images.js). Only the entries
+ *   actually rendered are imported. Extensions match in any case (`.JPG`).
+ * - A `?query` or `#fragment` is not part of the file (#96): the file is
+ *   looked up, and must exist, without it. It is dropped from the optimised
+ *   URLs, which name their content by hash already (a `?v=2` has nothing
+ *   left to bust), and kept on a plain <img>'s.
  * - Found: <Picture> with AVIF/WebP sources (WebP only in dev; see
  *   SOURCE_FORMATS), an explicit fallback format and
  *   width cap, widths capped at the original's width (and at the largest
@@ -69,6 +72,7 @@
 import { Picture, getConfiguredImageService, imageConfig } from 'astro:assets';
 import type { ImageMetadata } from 'astro';
 import { existsInPublic, imageMetadata, withBase } from './site-files.js';
+import { isLibraryImagePath, loadLibraryImage, splitSuffix } from './library-images.js';
 import { cropPixels } from './crop.js';
 
 interface Props {
@@ -141,25 +145,17 @@ if (!sizes) {
   throw new Error(`CmsImage: the "sizes" prop is required (image "${src}").`);
 }
 
-const PUBLIC_IMAGES = import.meta.glob<{ default: ImageMetadata }>(
-  '/public/images/**/*.{jpg,jpeg,png,webp,avif}',
-  { caseSensitive: false },
-);
-const OPTIMISABLE = /\.(jpe?g|png|webp|avif)$/i;
-
 let image: ImageMetadata | undefined;
 let devOriginal = false;
-if (src.startsWith('/images/') && OPTIMISABLE.test(src)) {
-  const key = `/public${src}`;
-  const load = PUBLIC_IMAGES[key];
-  if (load) {
-    image = (await load()).default;
-  } else if (IS_ASTRO_DEV && existsInPublic(src)) {
+const { path: srcPath } = splitSuffix(src);
+if (isLibraryImagePath(srcPath)) {
+  image = await loadLibraryImage(srcPath);
+  if (image === undefined && IS_ASTRO_DEV && existsInPublic(srcPath)) {
     // Dev only (MODE, see IS_ASTRO_DEV): a build must keep the strict error.
     devOriginal = true;
-  } else {
+  } else if (image === undefined) {
     throw new Error(
-      `CmsImage: "${src}" names a local image, but no file matches ${key}. ` +
+      `CmsImage: "${src}" names a local image, but no file matches /public${srcPath}. ` +
         `Check the content value (paths are exact and case-sensitive).`,
     );
   }
