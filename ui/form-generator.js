@@ -136,6 +136,14 @@ function carriedOverAlts(properties, data) {
   return carried;
 }
 
+/** The alt keys an image picker reads for its images that the schema does not declare. */
+function undeclaredAltKeys(properties) {
+  return new Set(Object.entries(properties)
+    .filter(([name, schema]) => isImageField(name, unwrapNullable(schema || {})))
+    .flatMap(([name]) => [`${name}Alt`, `${name}_alt`])
+    .filter((key) => !Object.hasOwn(properties, key)));
+}
+
 /**
  * The key a top-level list is rendered and bound under. A form's controls are
  * named by path from an object, so a list whose items are edited inline (see
@@ -1712,7 +1720,27 @@ export function extractFormData(formElement, schema) {
   }
 
   const { data, blanks } = extractValues(formElement, schema);
+  keepUnrendered(formElement, data, schema);
   return withBlanks(data, blanks);
+}
+
+/**
+ * Add the stored top-level keys the form shows nothing for (#66): a loose
+ * schema's extra keys, a `$schema`. The editor never saw them, so a save must
+ * not drop them. A rendered key the read left out was left out on purpose (see
+ * extractItem). A schema that allows no other keys refuses them, so there they
+ * are dropped as before; so are an image picker's own alt keys, whose text its
+ * alt control shows once the declared alt is empty: kept, a cleared alt would
+ * come back from them on the next open.
+ */
+function keepUnrendered(formElement, data, schema) {
+  const stored = boundContainers.get(formElement)?.original;
+  if (!stored || schema?.additionalProperties === false) return;
+  const rendered = renderedKeys(formElement);
+  const pickerAlts = undeclaredAltKeys(schema?.properties || {});
+  for (const key of Object.keys(stored)) {
+    if (!rendered.has(key) && !pickerAlts.has(key) && !Object.hasOwn(data, key)) defineOwn(data, key, cloneValue(stored[key]));
+  }
 }
 
 /** @type {WeakMap<object, string[]>} see blankOptionalPaths */
@@ -1890,7 +1918,10 @@ function renderedKeys(container) {
     if (key) keys.add(key);
   };
   container.querySelectorAll('[data-original-path]').forEach((element) => add(element.getAttribute('data-original-path')));
-  container.querySelectorAll('[name]').forEach((element) => add(element.getAttribute('name')));
+  container.querySelectorAll('[name]').forEach((element) => {
+    if (element.hasAttribute('data-literal-key')) keys.add(element.getAttribute('name'));
+    else add(element.getAttribute('name'));
+  });
   container.querySelectorAll('[data-field]').forEach((element) => add(element.dataset.field));
   container.querySelectorAll('[data-object-field]').forEach((element) => add(element.dataset.objectField));
   return keys;
