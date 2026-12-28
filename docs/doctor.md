@@ -15,14 +15,19 @@ feature your site may not use yet.
 ## Running it
 
 ```bash
-npx astroadmin doctor
+npx --no astroadmin doctor
 ```
 
 From the site's directory, or name it:
 
 ```bash
-npx astroadmin doctor --project ../site-a
+npx --no astroadmin doctor --project ../site-a
 ```
+
+`--no` makes `npx` run the AstroAdmin the site has installed, and stop if
+there is none. Without it (or with `bunx`), a site that has not installed
+AstroAdmin would download whatever version the registry has that day, whose
+checks may not match the version the site runs.
 
 | Option | Effect |
 |---|---|

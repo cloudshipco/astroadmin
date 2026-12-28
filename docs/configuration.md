@@ -320,7 +320,7 @@ environment, and from the production build's before a deploy. That build
 times out after `build.productionTimeoutMs` (default 300000, five minutes);
 on a timeout its whole process group is stopped and nothing is deployed. Sites that use git submodules, or workspace packages linked back
 into the same repository, are refused, because the worktree cannot reproduce
-them; `npx astroadmin doctor` reports both.
+them; `npx --no astroadmin doctor` reports both.
 
 An `.mdx` body can import modules and run code during this build, so anyone
 who can save an MDX entry can run code on the machine running AstroAdmin.
