@@ -11,17 +11,23 @@
  *   - a file name holding markup is text;
  *   - the next answer without warnings takes it away (and shows none);
  *   - a commit from the Changes panel shows it too, clear of that panel's
- *     buttons.
+ *     buttons;
+ *   - with nothing stubbed, a commit through the real server of a photo whose
+ *     location cannot be removed and one whose can: the warning names only
+ *     the first, and the second is committed without its location.
  *
  *   bun tests/media-warnings.test.js     (~8 s; CHROMIUM_PATH picks the browser)
  */
 
 import assert from 'node:assert';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import sharp from 'sharp';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-media-warnings-')));
@@ -44,18 +50,7 @@ export const collections = { pages: defineCollection({ loader: glob({ pattern: '
 `);
 writeProjectFile('src/content/pages/home.md', '---\ntitle: Home\n---\n');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const HOSTILE_FILE = 'public/images/a"><img src=x onerror=alert(1)>.jpg';
 const MESSAGE = `${HOSTILE_FILE} still records where it was taken, and that could not be removed.`;
@@ -151,11 +146,47 @@ try {
     assert.ok(warning.x + warning.width <= changes.x, 'the warning covers the Changes panel');
     if (process.env.SCREENSHOTS) await page.screenshot({ path: path.join(process.env.SCREENSHOTS, 'media-warnings.png') });
   });
+
+  await check('nothing stubbed: a real commit warns of the photo it could not clean, and cleans the other', async () => {
+    await page.unrouteAll();
+    const git = (...args) => execFileSync('git', args, { cwd: projectRoot });
+    fs.writeFileSync(path.join(projectRoot, '.gitignore'), 'node_modules\n');
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.com');
+    git('add', '-A');
+    git('commit', '-qm', 'Start');
+    const image = sharp({ create: { width: 16, height: 16, channels: 3, background: '#888' } }).jpeg();
+    const located = await image.clone().withExif({ IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '51/1 30/1 26/1', GPSLongitudeRef: 'W', GPSLongitude: '0/1 7/1 39/1' } }).toBuffer();
+    assert.ok((await sharp(located).metadata()).exif, 'control: the photo has EXIF');
+    const { findLocation } = await import('../server/utils/media-metadata.js');
+    assert.ok(findLocation(located).location, 'control: the photo holds a location');
+    assert.ok(!findLocation(await image.clone().toBuffer()).location, 'control: a plain photo holds none');
+    // XMP that is not well formed, so it is not edited.
+    const packet = Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta><rdf:Description exif:GPSLatitude="51,30.4N" <broken');
+    const plain = await image.clone().toBuffer();
+    const stuck = Buffer.concat([plain.subarray(0, 2), Buffer.from([0xff, 0xe1, 0, packet.length + 2]), packet, plain.subarray(2)]);
+    fs.mkdirSync(path.join(projectRoot, 'public/images'), { recursive: true });
+    fs.writeFileSync(path.join(projectRoot, 'public/images/cleanable.jpg'), located);
+    fs.writeFileSync(path.join(projectRoot, 'public/images/stuck.jpg'), stuck);
+
+    await page.goto(`${base}/dashboard/pages/home`);
+    await page.locator('#editorForm [name="title"]').waitFor();
+    assert.equal(await panel.count(), 0, 'control: no warning before the commit');
+    await page.click('#changesBtn');
+    await page.locator('[data-commit-changes]:not([disabled])').click();
+    await page.click('[data-confirm-commit]');
+    await panel.waitFor();
+    assert.deepEqual(await panel.locator('li').allTextContents(), ['public/images/stuck.jpg still records where it was taken, and that could not be removed.']);
+    assert.ok(await onTop(panel));
+    const committed = git('cat-file', 'blob', 'HEAD:public/images/cleanable.jpg');
+    assert.ok(!findLocation(committed).location, 'the committed photo has no location');
+    assert.equal(git('cat-file', 'blob', 'HEAD:public/images/stuck.jpg').equals(stuck), true);
+  });
 } finally {
   await browser?.close();
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+finish();
