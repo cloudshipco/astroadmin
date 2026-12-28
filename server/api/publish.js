@@ -500,32 +500,49 @@ async function isAncestor(git, ancestor, descendant) {
 
 /**
  * Where the admin records the last value it saw the upstream branch have
- * (fetched, or pushed by it): one ref per remote and branch, named by a
- * digest since the remote can be a URL.
+ * (fetched, or pushed by it): refs named by a digest, since the remote can
+ * be a URL. Two per remote and branch, always written together: one by the
+ * remote as the branch's config has it, one by the URL it is fetched from.
+ * So the value is still found when the branch changes from a remote's name
+ * to its URL or back (#101), and when a named remote's URL is rewritten
+ * (another protocol, a new token).
+ * @param {import('simple-git').SimpleGit} git
  * @param {{remote: string, ref: string}} upstream
+ * @returns {Promise<string[]>}
  */
-function upstreamRecordRef(upstream) {
-  const digest = crypto.createHash('sha256').update(`${upstream.remote}\0${upstream.ref}`).digest('hex').slice(0, 32);
-  return `refs/astroadmin/upstream/${digest}`;
+async function upstreamRecordRefs(git, upstream) {
+  // Prints the URL (insteadOf applied) and contacts nothing.
+  const fetchUrl = (await git.raw(['ls-remote', '--get-url', upstream.remote])).trim();
+  return [...new Set([upstream.remote, fetchUrl])].map((remote) => {
+    const digest = crypto.createHash('sha256').update(`${remote}\0${upstream.ref}`).digest('hex').slice(0, 32);
+    return `refs/astroadmin/upstream/${digest}`;
+  });
 }
 
 /** Record that the upstream branch was seen at `commit`. Best effort. */
 async function recordUpstream(git, upstream, commit) {
-  await git.raw(['update-ref', '--no-deref', upstreamRecordRef(upstream), commit])
-    .catch((error) => console.log('Could not record the upstream commit:', error.message));
+  try {
+    for (const refName of await upstreamRecordRefs(git, upstream)) {
+      await git.raw(['update-ref', '--no-deref', refName, commit]);
+    }
+  } catch (error) {
+    console.log('Could not record the upstream commit:', error.message);
+  }
 }
 
 /**
  * Commits the upstream branch is known to have pointed at, read before a
- * fetch: the admin's own record (upstreamRecordRef, kept whatever the
+ * fetch: the admin's own record (upstreamRecordRefs, kept whatever the
  * remote's configuration) and the branch's remote-tracking ref, when it has
  * one (a person's `git fetch` or `git pull` moves it).
  * @returns {Promise<string[]>}
  */
 async function knownUpstreamValues(git, upstream) {
   const values = [];
-  const recorded = await plainRefCommit(git, upstreamRecordRef(upstream));
-  if (recorded) values.push(recorded);
+  for (const refName of await upstreamRecordRefs(git, upstream)) {
+    const recorded = await plainRefCommit(git, refName);
+    if (recorded) values.push(recorded);
+  }
   const trackingRef = (await git.raw(['rev-parse', '--symbolic-full-name', '@{upstream}']).catch(() => '')).trim();
   if (trackingRef.startsWith('refs/')) {
     const tracking = await plainRefCommit(git, trackingRef);

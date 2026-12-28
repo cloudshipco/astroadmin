@@ -211,7 +211,10 @@ Publish runs these steps, in order:
    checkout is already in the middle of a rebase or merge (someone left one
    unfinished on the server), publishing is refused before anything is
    committed, and the editor's saves stay as they are. A commit someone
-   force-pushed away upstream is not brought back. A repository where any
+   force-pushed away upstream is not brought back (AstroAdmin keeps its own
+   record of the upstream, by the remote's name and by its URL; giving the
+   branch a remote under both a new name and a new URL starts a new record,
+   so do that once the checkout is up to date). A repository where any
    file, anywhere, goes through a git filter (Git LFS or another) is
    refused, even outside the site's folder (for example a Git LFS folder
    elsewhere in a monorepo). The refusal comes before
@@ -285,6 +288,16 @@ The check runs `build.check` if set, else `build.production`, else the site's
 own installed Astro (`astro build`, under Bun with automatic installs turned
 off). It times out after `build.checkTimeoutMs` (default 300000, five
 minutes).
+
+The worktree is made in a directory with the same top-level directory as the
+site, which Astro needs to build components from linked packages: the system's
+temporary directory if that qualifies, else the user's cache directory
+(`$XDG_CACHE_HOME` or `~/.cache`, in `astroadmin/worktrees/`), else the
+repository's git directory (`.git/astroadmin/worktrees/`). In the git
+directory it is inside the checkout, so a `tsconfig.json` missing from the
+commit but present in the checkout would be used; set `XDG_CACHE_HOME` to a
+writable directory near the site to avoid that. It is deleted after the check,
+and one left by a crash is deleted by a later publish once it is a day old.
 
 The check keeps Astro's image cache from one check to the next, in the
 repository's git directory (`.git/astroadmin/check-image-cache/`, one folder per site), so a
