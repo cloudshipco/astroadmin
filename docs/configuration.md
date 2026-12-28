@@ -92,8 +92,9 @@ banner. The editor offers no "+ New" and no Delete for these, and the server
 refuses both, since a second entry would never be shown and a missing one
 usually breaks the build.
 
-A `file()` collection whose schema fixes the entry's id is recognised with no
-configuration:
+A `file()` collection stored as a list, whose schema fixes the entry's id, is
+recognised with no configuration (in a file that is an object, the keys are the
+ids, so it can hold several entries):
 
 ```javascript
 const siteSettings = defineCollection({
@@ -114,7 +115,8 @@ export default {
 While the collection is empty its "+ New" is offered, so the entry can be
 created (under its fixed id, where the schema sets one). If it already holds
 more than one, the extra ones can be deleted. On a site with translations,
-an entry that cannot be deleted keeps all of them.
+the last file in the default language is the one that cannot be deleted; any
+other translation can.
 
 ## Authentication
 

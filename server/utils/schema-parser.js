@@ -23,9 +23,9 @@ import { IMAGE_KEY, REFERENCE_KEY } from './schema-stand-ins.js';
  * date). Defined once in ui/schema-markers.js, which the editor reads too;
  * re-exported for the server modules that import them from here.
  */
-import { IMAGE_MARKER, ENTRY_ID_MARKER, DATE_MARKER } from '../../ui/schema-markers.js';
+import { IMAGE_MARKER, ENTRY_ID_MARKER, DATE_MARKER, DATE_TEXT_MARKER } from '../../ui/schema-markers.js';
 
-export { IMAGE_MARKER, ENTRY_ID_MARKER, DATE_MARKER };
+export { IMAGE_MARKER, ENTRY_ID_MARKER, DATE_MARKER, DATE_TEXT_MARKER };
 
 /**
  * Mark the keys a file() collection's entries can be keyed by (see
@@ -51,7 +51,7 @@ function markFileEntryId(jsonSchema) {
  * not marked. A missing or unreadable file counts as a list, as the store
  * creates it.
  */
-function isObjectFile(projectRoot, loaderFilePath) {
+export function isObjectFile(projectRoot, loaderFilePath) {
   if (typeof loaderFilePath !== 'string') return false;
   try {
     const filePath = path.isAbsolute(loaderFilePath) ? loaderFilePath : path.resolve(projectRoot, loaderFilePath);
@@ -406,7 +406,8 @@ export async function parseAstroSchemas(projectRoot) {
  *                             emits a date format.
  *                             It is also marked `x-astroadmin-date: true` (zod 3:
  *                             markZod3StandIns), the only thing that tells it from
- *                             a string with a date format (z.iso.date()).
+ *                             a string with a date format (z.iso.date()), and
+ *                             DATE_TEXT_MARKER when it takes date text as well.
  *                             The image() and reference() stand-ins are marked
  *                             here too, from their definition's keys, which
  *                             every schema derived from them keeps.
@@ -429,6 +430,11 @@ function toJsonSchema(zodSchema, zod4Copies) {
           ctx.jsonSchema.type = 'string';
           ctx.jsonSchema.format = 'date';
           ctx.jsonSchema[DATE_MARKER] = true;
+          if (ctx.zodSchema._zod.def.coerce === true) ctx.jsonSchema[DATE_TEXT_MARKER] = true;
+        }
+        // z.preprocess(fn, z.date()) is a pipe out of a transform.
+        if (ctx.zodSchema?._zod?.def?.in?._zod?.def?.type === 'transform' && ctx.jsonSchema[DATE_MARKER]) {
+          ctx.jsonSchema[DATE_TEXT_MARKER] = true;
         }
         if (registries.length > 1) {
           for (const registry of registries) {
@@ -445,7 +451,10 @@ function toJsonSchema(zodSchema, zod4Copies) {
       },
     });
   }
-  const jsonSchema = zodToJsonSchema(zodSchema, { $refStrategy: 'none', errorMessages: true });
+  // Only a .strict() object is closed (additionalProperties: false). The
+  // package closes a plain z.object() too, which accepts other keys and strips
+  // them: a save then dropped keys the site allows, as zod 4's did not.
+  const jsonSchema = zodToJsonSchema(zodSchema, { $refStrategy: 'none', errorMessages: true, removeAdditionalStrategy: 'strict' });
   markZod3StandIns(zodSchema, jsonSchema);
   return jsonSchema;
 }
@@ -496,6 +505,7 @@ function markZod3StandIns(zodSchema, jsonNode, depth = 0) {
   switch (def.typeName) {
     case 'ZodDate':
       jsonNode[DATE_MARKER] = true;
+      if (def.coerce === true) jsonNode[DATE_TEXT_MARKER] = true;
       return;
     case 'ZodOptional': {
       // At the root, an optional serialises as anyOf [{not: {}}, inner].
@@ -523,6 +533,7 @@ function markZod3StandIns(zodSchema, jsonNode, depth = 0) {
     }
     case 'ZodEffects':
       next(def.schema, jsonNode);
+      if (def.effect?.type === 'preprocess' && jsonNode[DATE_MARKER]) jsonNode[DATE_TEXT_MARKER] = true;
       return;
     case 'ZodPipeline':
       // The stored value is the pipeline's INPUT; allOf [in, out].

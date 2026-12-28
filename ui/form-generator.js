@@ -136,12 +136,37 @@ function carriedOverAlts(properties, data) {
   return carried;
 }
 
-/** The alt keys an image picker reads for its images that the schema does not declare. */
-function undeclaredAltKeys(properties) {
+/** The keys an image picker's own alt box can be stored under, the first the one it creates. */
+const builtinAltKeys = (name) => [`${name}Alt`, `${name}_alt`];
+
+/**
+ * The key an image picker's own alt box shows and saves: the one that holds
+ * text. Read from `<name>_alt` but saved as `<name>Alt`, the text was lost by
+ * any save, and moving it would leave the site's template without it.
+ */
+function builtinAltKey(name, data) {
+  const keys = builtinAltKeys(name);
+  return keys.find((key) => data?.[key]) ?? keys[0];
+}
+
+/**
+ * The stored alt keys that go with an alt the editor CLEARED: with the box
+ * empty, one of them would be shown in it on the next open. While the image
+ * has its alt text they are stored keys like any other the form does not show.
+ * @param {object} properties - the schema of the object holding the images
+ * @param {object} stored - that object as stored
+ * @param {object} data - as read from the form
+ * @param {Set<string>} rendered - its keys with a control (renderedKeys)
+ */
+function clearedAltKeys(properties, stored, data, rendered) {
+  const carried = carriedOverAlts(properties, stored);
   return new Set(Object.entries(properties)
     .filter(([name, schema]) => isImageField(name, unwrapNullable(schema || {})))
-    .flatMap(([name]) => [`${name}Alt`, `${name}_alt`])
-    .filter((key) => !Object.hasOwn(properties, key)));
+    .flatMap(([name]) => {
+      const altKey = findAltProperty(name, properties) ?? builtinAltKey(name, stored);
+      const cleared = rendered.has(altKey) && (stored[altKey] || carried.has(altKey)) && !data[altKey];
+      return cleared ? builtinAltKeys(name) : [];
+    }));
 }
 
 /**
@@ -498,7 +523,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        ${nullableBooleanSelect(fullPath, value, `id="${id}" class="form-input"`)}
+        ${nullableBooleanSelect(fullPath, value === undefined ? schema.default : value, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -511,7 +536,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
             type="checkbox"
             name="${fullPath}"
             id="${id}"
-            ${value ? 'checked' : ''}
+            ${(value === undefined ? schema.default : value) ? 'checked' : ''}
           >
           <span>${getFieldLabel(name, schema)}</span>
         </label>
@@ -585,7 +610,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
   // one, so `videoImage` and `videoSrc` stay images. No alt input: a
   // background video is decorative, and anything it says belongs in text.
   if (isVideoField(name, schema)) {
-    return generateImageField(name, schema, value, fullPath, id, '', true, pickerVariant, nullableAttributes, 'video');
+    return generateImageField(name, schema, value, fullPath, id, null, pickerVariant, nullableAttributes, 'video');
   }
 
   // Check if this is an image field
@@ -595,8 +620,9 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     // built-in one has to stand down — two inputs sharing a name means whichever
     // renders last silently wins.
     const explicitAlt = findAltProperty(name, siblingProps);
-    const altValue = siblingData[`${name}Alt`] || siblingData[`${name}_alt`] || '';
-    return generateImageField(name, schema, value, fullPath, id, altValue, Boolean(explicitAlt), pickerVariant, nullableAttributes);
+    const altKey = builtinAltKey(name, siblingData);
+    const altInput = explicitAlt ? null : { name: path ? `${path}.${altKey}` : altKey, value: siblingData[altKey] || '' };
+    return generateImageField(name, schema, value, fullPath, id, altInput, pickerVariant, nullableAttributes);
   }
 
   // Check if this is a color field
@@ -1031,10 +1057,12 @@ function generateArrayItem(arrayPath, rawItemSchema, value, index, idPrefix = ''
     return nullableBooleanSelect(path, value, 'class="array-item-input form-input"');
   }
   if (itemSchema?.type === 'boolean') {
+    // An added row has no value yet, so it starts at the schema's default.
+    const checked = value === undefined || value === null ? itemSchema.default === true : value;
     return `
       <label class="checkbox-label array-item-input">
-        <input type="checkbox" name="${path}" ${value ? 'checked' : ''}>
-        <span>${value ? 'True' : 'False'}</span>
+        <input type="checkbox" name="${path}" ${checked ? 'checked' : ''}>
+        <span>${checked ? 'True' : 'False'}</span>
       </label>
     `;
   }
@@ -1289,13 +1317,15 @@ const PICKER_KINDS = {
 
 /**
  * Generate an image (or video) picker field
+ * @param {?{name: string, value: string}} [altInput] - the picker's own alt box,
+ *   or null for none (the schema declares the image's alt, or it is a video)
  * @param {string} [variant] - Size variant: 'thumb', 'compact', or '' for full size.
  *   The picker owns its own sizes; a container never reaches in to override them.
  * @param {'image'|'video'} [kind] - a video picker is marked `data-video`
  *   (field-widgets.js opens a library of videos) and previewed by a muted
  *   <video> showing its first frame
  */
-function generateImageField(name, schema, value, fullPath, id, altValue = '', hideBuiltinAlt = false, variant = '', nullableAttributes = '', kind = 'image') {
+function generateImageField(name, schema, value, fullPath, id, altInput = null, variant = '', nullableAttributes = '', kind = 'image') {
   const { icon, noun } = PICKER_KINDS[kind];
   // Only show the image preview for a value that is actually an image path.
   // A non-path value (e.g. a `placeholder:banner` marker a site uses to render
@@ -1315,14 +1345,13 @@ function generateImageField(name, schema, value, fullPath, id, altValue = '', hi
   const label = schema.label ? getFieldLabel(name, schema) : (fieldInfo.label || getFieldLabel(name, schema));
   const helpHtml = fieldInfo.help ? `<span class="form-help">${fieldInfo.help}</span>` : '';
 
-  // Only show built-in alt field if not hidden (e.g., parent object doesn't have its own alt field)
-  const altFieldHtml = hideBuiltinAlt ? '' : `
+  const altFieldHtml = altInput === null ? '' : `
         <input
           type="text"
           class="form-input image-picker-alt"
           style="margin-top: 0.5rem;"
-          name="${fullPath}Alt"
-          value="${escapeHtml(altValue || '')}"
+          name="${altInput.name}"
+          value="${escapeHtml(altInput.value)}"
           placeholder="Alt text for accessibility"
           data-alt-input
         >`;
@@ -1720,27 +1749,71 @@ export function extractFormData(formElement, schema) {
   }
 
   const { data, blanks } = extractValues(formElement, schema);
-  keepUnrendered(formElement, data, schema);
   return withBlanks(data, blanks);
 }
 
 /**
- * Add the stored top-level keys the form shows nothing for (#66): a loose
- * schema's extra keys, a `$schema`. The editor never saw them, so a save must
- * not drop them. A rendered key the read left out was left out on purpose (see
- * extractItem). A schema that allows no other keys refuses them, so there they
- * are dropped as before; so are an image picker's own alt keys, whose text its
- * alt control shows once the declared alt is empty: kept, a cleared alt would
- * come back from them on the next open.
+ * Add the stored keys the form shows nothing for (#66), in every object read
+ * from the DOM: the entry or item itself, a nested object, a block, a list
+ * row. A loose schema's extra keys, a `$schema`: the editor never saw them, so
+ * a save must not drop them. (An unchanged container is stored whole, and a
+ * card's own item editor does this for it.) A container is followed by its
+ * element, so a moved row keeps its own keys and a deleted one takes them along.
+ *
+ * A rendered key the read left out was left out on purpose: by cleanup (an
+ * emptied optional), by the read itself (an empty number box, #61) or as
+ * absent when stored. A schema that allows no other keys refuses them, so
+ * there they are dropped.
+ * @param {HTMLElement} container
+ * @param {object} data - what was read (keys are added in place)
+ * @param {object} schema - the object schema the container renders
+ * @returns {Map<object, Set<string>>} each object given keys back, and which:
+ *   stored values, so not cleanEmptyValues' to clean
  */
-function keepUnrendered(formElement, data, schema) {
-  const stored = boundContainers.get(formElement)?.original;
-  if (!stored || schema?.additionalProperties === false) return;
-  const rendered = renderedKeys(formElement);
-  const pickerAlts = undeclaredAltKeys(schema?.properties || {});
-  for (const key of Object.keys(stored)) {
-    if (!rendered.has(key) && !pickerAlts.has(key) && !Object.hasOwn(data, key)) defineOwn(data, key, cloneValue(stored[key]));
+function keepUnrendered(container, data, schema) {
+  const kept = new Map();
+  const binding = boundContainers.get(container);
+  if (!binding) return kept;
+  const objects = [{ element: container, path: '', storedPath: '' }];
+  for (const [element, { path: storedPath }] of binding.containers) {
+    const path = container.contains(element) ? containerPath(element) : null;
+    if (path !== null) objects.push({ element, path, storedPath });
   }
+  for (const { element, path, storedPath } of objects) {
+    const stored = getNestedValue(binding.original, storedPath);
+    const read = getNestedValue(data, path);
+    if (!isObject(stored) || !isObject(read)) continue;
+    // Another type of block: what it stored belongs to the old one.
+    if (element.matches('.block-item') && stored.type !== read.type) continue;
+    const objectSchema = schemaAtPath(schema, data, path);
+    if (objectSchema?.additionalProperties === false) continue;
+    const rendered = renderedKeys(element, path, storedPath);
+    const clearedAlts = clearedAltKeys(objectSchema?.properties || {}, stored, read, rendered);
+    const keys = Object.keys(stored).filter((key) => !rendered.has(key) && !clearedAlts.has(key) && !Object.hasOwn(read, key));
+    for (const key of keys) defineOwn(read, key, cloneValue(stored[key]));
+    if (keys.length > 0) kept.set(read, new Set(keys));
+  }
+  return kept;
+}
+
+/** Whether a value is an object with keys of its own, not a list. */
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The schema of the value at a path of `data`: a block's is the one of its
+ * type. Undefined where the schema does not say.
+ */
+function schemaAtPath(schema, data, path) {
+  let node = unwrapNullable(schema);
+  let value = data;
+  for (const segment of pathSegments(path)) {
+    value = value?.[segment];
+    const child = typeof segment === 'number' ? node?.blockTypes?.[value?.type] ?? node?.items : node?.properties?.[segment];
+    node = child && unwrapNullable(child);
+  }
+  return node;
 }
 
 /** @type {WeakMap<object, string[]>} see blankOptionalPaths */
@@ -1811,7 +1884,8 @@ export function blankOptionalPaths(data) {
 /**
  * Read a container (the form, or an item editor's form) into the value it
  * saves: changed controls from the DOM, untouched ones as stored
- * (applyOriginalValues), then empty optionals stripped (cleanEmptyValues).
+ * (applyOriginalValues), stored keys it does not render kept (keepUnrendered),
+ * then empty optionals stripped (cleanEmptyValues).
  *
  * Cleanup touches only what the DOM produced. A value put back as stored is
  * never cleaned (a stored '' or [] stays), and neither is an item of a
@@ -1820,9 +1894,8 @@ export function blankOptionalPaths(data) {
  *
  * @param {HTMLElement} container
  * @param {object} schema - the object schema the container renders
- * @returns {{data: object, removed: string[], blanks: string[]}} the value,
- *   the top-level keys cleanup removed, and the block "" it kept at optional
- *   keys (see blankOptionalPaths)
+ * @returns {{data: object, blanks: string[]}} the value, and the block "" it
+ *   kept at optional keys (see blankOptionalPaths)
  */
 function extractValues(container, schema) {
   const data = readFields(container);
@@ -1852,6 +1925,7 @@ function extractValues(container, schema) {
   });
 
   orderLikeForm(container, data, kept);
+  const unrendered = keepUnrendered(container, data, schema);
 
   // A const input the stored value was not put back for carries the schema's
   // value, not the editor's: cleanup writes it only where the key is required.
@@ -1862,15 +1936,14 @@ function extractValues(container, schema) {
 
   // Strip empty optional fields, but keep required ones (see cleanEmptyValues) —
   // walking the schema so this holds at every level, not just the top.
-  const before = Object.keys(data);
   const blanks = [];
-  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks });
+  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks, unrendered });
   if (binding) blanks.push(...binding.restoredBlanks);
   // The cards' own, recorded by their item editors, unless the list is as stored.
   container.querySelectorAll('input[data-array-data]').forEach((input) => {
     if (!binding || !controlUnchanged(binding, input)) blanks.push(...cardBlankPaths(input, input.name));
   });
-  return { data, removed: before.filter((key) => !(key in data)), blanks };
+  return { data, blanks };
 }
 
 /** The paths of a list's items (`<path>[i]`), as cleanEmptyValues walks them. */
@@ -1879,12 +1952,12 @@ function finalItemPaths(items, listPath) {
 }
 
 /**
- * What an item editor saves: the item it was opened with, with every field it
- * renders read by the same rule as the main form (extractValues), so the item
- * it hands back is final. An untouched field keeps its stored value, '' and
- * [] included; a field the editor emptied is dropped when the schema makes it
- * optional; a property the schema does not render is kept as it was. The ""
- * it kept inside blocks are named by blankOptionalPaths, as the form's are.
+ * What an item editor saves: its fields read by the same rule as the main
+ * form's (extractValues), in the item's own key order, so the item it hands
+ * back is final. An untouched field keeps its stored value, '' and [] included;
+ * a field the editor emptied is dropped when the schema makes it optional; a
+ * property the schema does not render is kept as it was. The "" it kept inside
+ * blocks are named by blankOptionalPaths, as the form's are.
  * @param {HTMLElement} container - the item editor's form
  * @param {object} item - the item it was opened with
  * @param {object} schema - the item's object schema
@@ -1892,38 +1965,39 @@ function finalItemPaths(items, listPath) {
  */
 export function extractItem(container, item, schema) {
   const { data, blanks } = extractValues(container, schema);
-  const result = { ...item, ...data };
-  // A rendered field missing from what was read was left out on purpose: by
-  // cleanup (an emptied optional), by the read itself (an empty number box,
-  // #61) or as absent when stored. Merged over the item, it came back as
-  // stored, so clearing a number in the modal saved its old value.
-  for (const key of renderedKeys(container)) {
-    if (!(key in data)) delete result[key];
-  }
+  const result = {};
+  const itemKeys = Object.keys(item).filter((key) => Object.hasOwn(data, key));
+  for (const key of new Set([...itemKeys, ...Object.keys(data)])) defineOwn(result, key, data[key]);
   return withBlanks(result, blanks);
 }
 
 /**
- * The top-level keys a container renders a control or container for, and the
- * keys a control was carried over FROM (data-original-path: an old built-in
- * alt key shown in the declared alt's box, see carriedOverAlts). Such a key's
- * text now lives in the control, so the item keeps it only where the control
- * puts it: left as an unrendered property, it was saved beside the declared
- * key, outlived every edit, and came back after the alt was cleared.
+ * The keys of one object (the entry, or the one an element inside it holds)
+ * that have a control or container, and the keys a control was carried over
+ * FROM (data-original-path: an old built-in alt key shown in the declared
+ * alt's box, see carriedOverAlts). Such a key's text now lives in the control,
+ * so it is kept only where the control puts it: left as an unrendered
+ * property, it was saved beside the declared key, outlived every edit, and
+ * came back after the alt was cleared.
+ * @param {HTMLElement} element
+ * @param {string} path - where the object is saved now ('' for the entry)
+ * @param {string} storedPath - where it was rendered from, which is what a
+ *   data-original-path starts with
  */
-function renderedKeys(container) {
+function renderedKeys(element, path, storedPath) {
   const keys = new Set();
-  const add = (path) => {
-    const key = path?.split(/[.[]/)[0];
-    if (key) keys.add(key);
+  const add = (controlPath, objectPath) => {
+    if (!controlPath || (objectPath && !controlPath.startsWith(`${objectPath}.`))) return;
+    const [key] = pathSegments(objectPath ? controlPath.slice(objectPath.length + 1) : controlPath);
+    if (typeof key === 'string') keys.add(key);
   };
-  container.querySelectorAll('[data-original-path]').forEach((element) => add(element.getAttribute('data-original-path')));
-  container.querySelectorAll('[name]').forEach((element) => {
-    if (element.hasAttribute('data-literal-key')) keys.add(element.getAttribute('name'));
-    else add(element.getAttribute('name'));
+  element.querySelectorAll('[data-original-path]').forEach((control) => add(control.getAttribute('data-original-path'), storedPath));
+  element.querySelectorAll('[name]').forEach((control) => {
+    if (control.hasAttribute('data-literal-key')) keys.add(control.getAttribute('name'));
+    else add(control.getAttribute('name'), path);
   });
-  container.querySelectorAll('[data-field]').forEach((element) => add(element.dataset.field));
-  container.querySelectorAll('[data-object-field]').forEach((element) => add(element.dataset.objectField));
+  element.querySelectorAll('[data-field]').forEach((child) => add(child.dataset.field, path));
+  element.querySelectorAll('[data-object-field]').forEach((child) => add(child.dataset.objectField, path));
   return keys;
 }
 
@@ -1973,7 +2047,7 @@ function orderLikeForm(container, data, restored) {
   const order = new Map();
   const note = (segments) => {
     let parent = '';
-    for (const segment of segments) {
+    for (const segment of segments.map(String)) {
       if (!order.has(parent)) order.set(parent, []);
       const keys = order.get(parent);
       if (!keys.includes(segment)) keys.push(segment);
@@ -1983,11 +2057,11 @@ function orderLikeForm(container, data, restored) {
   container.querySelectorAll('[name], [data-field], [data-object-field]').forEach((element) => {
     const name = element.getAttribute('name');
     if (name !== null) {
-      note(element.hasAttribute('data-literal-key') ? [name] : name.split(/\.|\[|\]/).filter(Boolean));
+      note(element.hasAttribute('data-literal-key') ? [name] : pathSegments(name));
       return;
     }
     const path = element.getAttribute('data-field') ?? element.getAttribute('data-object-field');
-    if (path) note(path.split(/\.|\[|\]/).filter(Boolean));
+    if (path) note(pathSegments(path));
   });
 
   const reorder = (value, parent, path) => {
@@ -2430,7 +2504,7 @@ function cloneValue(value) {
 
 /** Remove an object key at a dot/bracket path; array slots are left alone. */
 function deleteNestedValue(obj, path) {
-  const keys = path.split(/\.|\[|\]/).filter(Boolean);
+  const keys = pathSegments(path);
   const last = keys.pop();
   let current = obj;
   for (const key of keys) {
@@ -2476,6 +2550,8 @@ function toNumber(value) {
  * @param {?string[]} [extras.blanks] - Collects the path of every "" kept
  *   inside a block at a key the schema proves optional (see
  *   blankOptionalPaths).
+ * @param {?Map<object, Set<string>>} [extras.unrendered] - The stored keys put
+ *   back in an object because the form does not show them (keepUnrendered).
  */
 export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = null, path = '', extras = {}) {
   // A nullable node ({anyOf: [<node>, {type: 'null'}]} or type: [x, 'null'])
@@ -2518,7 +2594,7 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
 
   for (const key of Object.keys(obj)) {
     const keyPath = path ? `${path}.${key}` : key;
-    if (kept?.has(keyPath)) continue;
+    if (kept?.has(keyPath) || extras.unrendered?.get(obj)?.has(key)) continue;
     const value = obj[key];
     const isRequired = required.has(key);
     if (extras.constants?.has(keyPath)) {
@@ -2565,7 +2641,7 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
  * Returns undefined when any segment along the way is missing.
  */
 function getNestedValue(obj, path) {
-  const keys = path.split(/\.|\[|\]/).filter(Boolean);
+  const keys = pathSegments(path);
   let current = obj;
   for (const key of keys) {
     if (current === undefined || current === null || typeof current !== 'object') return undefined;
@@ -2575,17 +2651,31 @@ function getNestedValue(obj, path) {
 }
 
 /**
+ * A control's path (`blocks[1].years.2024`) as its segments (['blocks', 1,
+ * 'years', '2024']): a bracketed one is a list index, a number; every other is
+ * an object key, a string, number-like or not. The one place a path is read:
+ * taking any number for an index saved an edited `years.2024` as a list of
+ * 2,024 nulls.
+ * @param {string} path
+ * @returns {Array<string|number>}
+ */
+export function pathSegments(path) {
+  return [...path.matchAll(/\[(\d+)\]|[^.[\]]+/g)]
+    .map((match) => (match[1] !== undefined ? Number(match[1]) : match[0]));
+}
+
+/**
  * Set nested value in object using dot notation and array brackets
  */
 function setNestedValue(obj, path, value) {
-  const keys = path.split(/\.|\[|\]/).filter(Boolean);
+  const keys = pathSegments(path);
   let current = obj;
 
   for (let i = 0; i < keys.length - 1; i++) {
     const key = keys[i];
     const nextKey = keys[i + 1];
 
-    if (!isNaN(nextKey)) {
+    if (typeof nextKey === 'number') {
       // Next key is array index
       if (!Array.isArray(current[key])) {
         current[key] = [];

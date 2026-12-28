@@ -484,11 +484,13 @@ function startNewEntry(collectionName) {
 }
 
 /**
- * Show Delete for a saved entry, unless its collection may not lose it (#106;
- * the server decides which entries, and refuses the request too).
+ * Show Delete for a saved entry, unless its collection may not lose it, or the
+ * translation open here (#106; the server decides, and refuses the request too).
  */
 function showDeleteButton(collection, slug) {
-  const kept = allCollections.find(c => c.name === collection)?.singleton?.keep.includes(slug) === true;
+  const singleton = allCollections.find(c => c.name === collection)?.singleton;
+  const kept = singleton?.keep.includes(slug) === true
+    && (singleton.keepLocale === undefined || singleton.keepLocale === currentLocale);
   document.getElementById('deleteEntryBtn').style.display = kept ? 'none' : 'inline-block';
 }
 

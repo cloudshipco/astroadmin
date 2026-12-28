@@ -18,7 +18,7 @@
  * and focuses it.
  */
 
-import { formatLabel, TOP_LEVEL_LIST_KEY } from './form-generator.js';
+import { formatLabel, pathSegments, TOP_LEVEL_LIST_KEY } from './form-generator.js';
 import { entryDashboardPath } from './entry-urls.js';
 
 const SUMMARY_CLASS = 'entry-problems';
@@ -34,9 +34,8 @@ const BLOCK_BADGE_CLASS = 'block-problem-badge';
  */
 export function describeIssuePath(issuePath) {
   if (!issuePath) return 'This entry';
-  const segments = issuePath.match(/[^.[\]]+/g) || [];
-  return segments
-    .map((segment) => (/^\d+$/.test(segment) ? String(Number(segment) + 1) : formatLabel(segment)))
+  return pathSegments(issuePath)
+    .map((segment) => (typeof segment === 'number' ? String(segment + 1) : formatLabel(segment)))
     .join(' › ');
 }
 
@@ -155,11 +154,11 @@ function withoutNull(node) {
  * (a block, a union) is not proof.
  */
 function optionalAtPath(schema, issuePath) {
-  const segments = String(issuePath || '').match(/[^.[\]]+/g) || [];
+  const segments = pathSegments(String(issuePath || ''));
   let node = withoutNull(schema);
   for (const [index, segment] of segments.entries()) {
     const last = index === segments.length - 1;
-    if (/^\d+$/.test(segment)) {
+    if (typeof segment === 'number') {
       if (node?.type !== 'array' || node.blockTypes || last) return false;
       node = withoutNull(node.items);
       continue;

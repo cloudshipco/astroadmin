@@ -9,7 +9,9 @@
  * parser's date marker decides, through objects, lists, lists of dates, unions
  * and the block's OWN branch; a z.string() beside it holding date-like text
  * stays a string; a stored value keeps its type and text when it is moved,
- * and a quoted date stored under z.coerce.date() stays quoted.
+ * and a quoted date stored under z.coerce.date(), or any schema that takes date
+ * text, stays quoted. One an older release wrote into a real z.date(), which
+ * the build refuses, is written as a date once the editor changes it.
  *
  *   bun tests/nested-dates.test.js
  */
@@ -19,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const childZod = process.argv[2] === '--zod' ? Number(process.argv[3]) : null;
@@ -59,24 +62,17 @@ export const collections = {
       loose: z.array(z.object({ on: z.coerce.date(), text: z.string() })).optional(),
       either: z.union([z.object({ on: z.date() }), z.object({ on: z.string(), text: z.string() })]).optional(),
       closed: z.date().nullable().optional(),
+      coerced: z.coerce.date().optional(),
+      prepared: z.preprocess((value) => (typeof value === 'string' ? new Date(value) : value), z.date()).optional(),
+      dateOrText: z.union([z.date(), z.string()]).optional(),
     }),
   }),
 };
 `);
 const pagePath = path.join(projectRoot, 'src/content/pages/home.md');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ [zod ${childZod}] ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ [zod ${childZod}] ${name}\n   ${String(error.message).slice(0, 1200)}`);
-  }
-}
+const { check: checkNamed, finish } = createChecker();
+const check = (name, run) => checkNamed(`[zod ${childZod}] ${name}`, run);
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -189,6 +185,69 @@ await check('a quoted date stored under z.coerce.date() stays quoted: beside an 
   assert.equal(moved.text, LOOSE.replace('loose:\n', "loose:\n  - 'on': 2026-06-01\n    text: New\n"));
 });
 
+const QUOTED = `---
+title: T
+closed: '2026-01-15'
+meta:
+  reviewed: '2026-01-15'
+  code: '2026-01-15'
+rows:
+  - at: '2026-01-15'
+    text: One
+days:
+  - '2026-01-15'
+  - '2026-01-16'
+blocks:
+  - type: event
+    when: '2026-01-15'
+    label: One
+coerced: '2026-01-15'
+prepared: '2026-01-15'
+dateOrText: '2026-01-15'
+---
+`;
+
+await check('a quoted date in a z.date(): a new value is a date, one left alone stays as it is', async () => {
+  const repaired = await save(QUOTED, (data) => ({
+    ...data,
+    closed: '2026-02-01',
+    meta: { ...data.meta, reviewed: '2026-02-02' },
+    rows: [{ ...data.rows[0], at: '2026-02-03T09:30:00.000Z' }],
+    days: ['2026-02-04', '2026-02-05'],
+    blocks: [{ ...data.blocks[0], when: '2026-02-06' }],
+  }));
+  assert.equal(repaired.text, `---
+title: T
+closed: 2026-02-01
+meta:
+  reviewed: 2026-02-02
+  code: '2026-01-15'
+rows:
+  - at: 2026-02-03T09:30:00.000Z
+    text: One
+days:
+  - 2026-02-04
+  - 2026-02-05
+blocks:
+  - type: event
+    when: 2026-02-06
+    label: One
+coerced: '2026-01-15'
+prepared: '2026-01-15'
+dateOrText: '2026-01-15'
+---
+`);
+  assert.deepEqual(repaired.validation, valid);
+  const beside = await save(QUOTED, (data) => ({ ...data, title: 'New', meta: { ...data.meta, code: 'x' } }));
+  assert.equal(beside.text, QUOTED.replace('title: T', 'title: New').replace("code: '2026-01-15'", 'code: x'));
+});
+
+await check('a quoted date the schema takes as text stays quoted when changed', async () => {
+  const { text } = await save(QUOTED, (data) => ({ ...data, coerced: '2026-02-01', prepared: '2026-02-02', dateOrText: '2026-02-03' }));
+  assert.equal(text, QUOTED.replace("coerced: '2026-01-15'", "coerced: '2026-02-01'")
+    .replace("prepared: '2026-01-15'", "prepared: '2026-02-02'").replace("dateOrText: '2026-01-15'", "dateOrText: '2026-02-03'"));
+});
+
 await check('a date set where the stored value was null is a date, at the top and nested', async () => {
   const { text, validation } = await save(`---
 title: T
@@ -216,5 +275,4 @@ await check('an untouched save is byte-identical', async () => {
 });
 
 server.close();
-console.log(`[zod ${childZod}] ${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+process.exit(finish().failed > 0 ? 1 : 0);
