@@ -9,7 +9,8 @@
  * each image module into `_astro/`, rendered or not (#91). In a build with
  * the astroadmin() integration, integration/library-images-plugin.js answers
  * for the modules THIS file imports, and nothing but optimised files is
- * emitted. That plugin knows this file by its name: keep the two in step.
+ * emitted. That plugin finds this file at components/library-images.js in this
+ * package: moving or renaming it means changing the plugin too.
  * Without the integration Astro handles them, and the originals ship.
  */
 const LIBRARY_IMAGES = import.meta.glob('/public/images/**/*.{jpg,jpeg,png,webp,avif}', { caseSensitive: false });
