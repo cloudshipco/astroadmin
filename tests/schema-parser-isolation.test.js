@@ -8,6 +8,9 @@
  * build error, at worst the other site's schemas, since a module is cached by
  * its path. The clock is frozen here, so every parse shares a millisecond.
  *
+ * Also: the parser never uses fs/promises (#66), which the publish check cannot
+ * rely on under Bun.
+ *
  * Throwaway sites that share this checkout's node_modules by link.
  *
  *   bun tests/schema-parser-isolation.test.js
@@ -116,6 +119,23 @@ try {
     assert.deepEqual(found, expectedFields[0]);
     assert.deepEqual(fs.readdirSync(cacheDir), [path.basename(neighbour)]);
     assert.equal(fs.readFileSync(neighbour, 'utf8'), 'export const collections = {};\n');
+  });
+  // The publish check parses the checked commit's schemas while git and builds
+  // come and go, when Bun 1.3.x on macOS can lose an fs/promises completion
+  // (CLAUDE.md): that load then hung until its 20 s cap, and the refused
+  // entries were listed unchecked.
+  await check('the parser, and the modules it imports, use synchronous fs only', async () => {
+    const importsPromises = (source) => /['"](?:node:)?fs\/promises['"]|\bfs\.promises\b/.test(source);
+    assert.ok(importsPromises(fs.readFileSync(path.join(repoRoot, 'server/config.js'), 'utf8')), 'control: the pattern finds a real import');
+    const seen = new Set();
+    const visit = (file) => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      for (const [, specifier] of fs.readFileSync(file, 'utf8').matchAll(/from\s+['"](\.[^'"]+)['"]/g)) visit(path.resolve(path.dirname(file), specifier));
+    };
+    visit(parserPath);
+    assert.ok(seen.size >= 3, `control: the parser's own modules were followed (${seen.size})`);
+    assert.deepEqual([...seen].filter((file) => importsPromises(fs.readFileSync(file, 'utf8'))), []);
   });
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });

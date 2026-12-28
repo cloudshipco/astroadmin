@@ -9,8 +9,10 @@ import esbuild from 'esbuild';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import fs from 'fs/promises';
-import { readFileSync } from 'fs';
+// Synchronous fs on purpose: the publish check parses the checked commit's
+// schemas here, and under Bun 1.3.x on macOS an fs/promises call made while
+// child processes come and go can lose its completion (CLAUDE.md).
+import fs from 'fs';
 import zodToJsonSchema from 'zod-to-json-schema';
 import { isKeyedCollection } from './file-loader-items.js';
 
@@ -64,7 +66,7 @@ function isObjectFile(projectRoot, loaderFilePath) {
   if (typeof loaderFilePath !== 'string') return false;
   try {
     const filePath = path.isAbsolute(loaderFilePath) ? loaderFilePath : path.resolve(projectRoot, loaderFilePath);
-    return isKeyedCollection(JSON.parse(readFileSync(filePath, 'utf-8')));
+    return isKeyedCollection(JSON.parse(fs.readFileSync(filePath, 'utf-8')));
   } catch {
     return false;
   }
@@ -147,16 +149,7 @@ export async function parseAstroSchemas(projectRoot) {
     path.join(projectRoot, 'src/content.config.mjs'),
   ];
 
-  let configPath = null;
-  for (const p of possiblePaths) {
-    try {
-      await fs.access(p);
-      configPath = p;
-      break;
-    } catch {
-      // Continue checking
-    }
-  }
+  const configPath = possiblePaths.find((candidate) => fs.existsSync(candidate));
 
   if (!configPath) {
     throw new Error(
@@ -240,7 +233,7 @@ export async function parseAstroSchemas(projectRoot) {
   // Write temp file inside the project so it can resolve node_modules
   // This allows the dynamic import to find 'zod' from the project's dependencies
   const cacheDir = path.join(projectRoot, 'node_modules', '.cache', 'astroadmin');
-  await fs.mkdir(cacheDir, { recursive: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
   // Unique per parse, in this process and across processes sharing the folder:
   // a name two parses share is overwritten or removed mid-import, and since a
   // module is cached by its path the later parse could get the earlier one's
@@ -248,7 +241,7 @@ export async function parseAstroSchemas(projectRoot) {
   const tempPath = path.join(cacheDir, `schema-${process.pid}-${randomUUID()}.mjs`);
 
   try {
-    await fs.writeFile(tempPath, result.outputFiles[0].text);
+    fs.writeFileSync(tempPath, result.outputFiles[0].text);
 
     // Dynamic import the bundled module
     const module = await import(tempPath);
@@ -379,7 +372,11 @@ export async function parseAstroSchemas(projectRoot) {
     return schemas;
   } finally {
     // Clean up temp file
-    await fs.unlink(tempPath).catch(() => {});
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch {
+      // A leftover bundle is harmless: no later parse uses its name.
+    }
   }
 }
 
