@@ -10,8 +10,9 @@ import { randomUUID } from 'crypto';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import fs from 'fs/promises';
-import os from 'os';
+import { readFileSync } from 'fs';
 import zodToJsonSchema from 'zod-to-json-schema';
+import { isKeyedCollection } from './file-loader-items.js';
 
 /** zod 3 has no .meta(): its reference() stand-in carries this description. */
 const REFERENCE_DESCRIPTION_PREFIX = 'astroadmin-reference:';
@@ -54,6 +55,22 @@ function markFileEntryId(jsonSchema) {
 }
 
 /**
+ * Whether a file() collection's file is an object keyed by entry id. Its KEYS
+ * name the entries, so an `id` or `slug` inside one is ordinary data and is
+ * not marked. A missing or unreadable file counts as a list, as the store
+ * creates it.
+ */
+function isObjectFile(projectRoot, loaderFilePath) {
+  if (typeof loaderFilePath !== 'string') return false;
+  try {
+    const filePath = path.isAbsolute(loaderFilePath) ? loaderFilePath : path.resolve(projectRoot, loaderFilePath);
+    return isKeyedCollection(JSON.parse(readFileSync(filePath, 'utf-8')));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Minimal shim for astro:content virtual module.
  * astro:content just re-exports zod and provides defineCollection.
  */
@@ -90,9 +107,10 @@ export const reference = (collection) => {
  * Provides file() and glob() loader functions that record loader metadata.
  */
 const ASTRO_LOADERS_SHIM = `
-export const file = (filePath) => ({
+export const file = (filePath, options) => ({
   _type: 'file',
   _filePath: filePath,
+  _hasParser: typeof options?.parser === 'function',
 });
 
 export const glob = (options) => ({
@@ -276,6 +294,7 @@ export async function parseAstroSchemas(projectRoot) {
       // Get loader type if available (from our shim)
       const loaderType = collection.loader?._type || 'glob'; // default to glob
       const loaderFilePath = collection.loader?._filePath;
+      const loaderHasParser = collection.loader?._hasParser === true;
       const loaderBase = collection.loader?._base;
       const loaderPattern = collection.loader?._pattern;
 
@@ -303,6 +322,7 @@ export async function parseAstroSchemas(projectRoot) {
           type: collection.type || collection.loader?._dataType || (loaderType === 'file' ? 'data' : 'content'),
           loaderType,
           loaderFilePath,
+          loaderHasParser,
           loaderBase,
           loaderPattern,
           schema: { type: 'object', properties: {} },
@@ -315,7 +335,7 @@ export async function parseAstroSchemas(projectRoot) {
       try {
         // Convert Zod schema to JSON Schema (zod 3 and zod 4 — see toJsonSchema)
         const jsonSchema = toJsonSchema(zodSchema);
-        if (loaderType === 'file') markFileEntryId(jsonSchema);
+        if (loaderType === 'file' && !isObjectFile(projectRoot, loaderFilePath)) markFileEntryId(jsonSchema);
 
         // Find discriminated unions for block UI
         const discriminatedUnions = findDiscriminatedUnions(zodSchema);
@@ -339,6 +359,7 @@ export async function parseAstroSchemas(projectRoot) {
           type: collection.type || collection.loader?._dataType || (loaderType === 'file' ? 'data' : 'content'),
           loaderType,
           loaderFilePath, // For file() loader: the JSON file path
+          loaderHasParser, // For file() loader: it was given its own parser
           loaderBase, // For glob() loader: the base directory
           loaderPattern, // For glob() loader: the match pattern(s)
           schema: jsonSchema,

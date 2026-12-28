@@ -16,7 +16,7 @@ import {
   getCollectionType as getCollectionTypeFromStore,
   getAvailableLocales,
 } from './content.js';
-import { isContentPathError } from './glob-files.js';
+import { isContentPathError, UneditableCollectionError } from './glob-files.js';
 
 // Cache for parsed schemas
 let cachedSchemas = null;
@@ -366,11 +366,13 @@ export async function getAllCollections() {
       // store refuses by name is listed empty, as any other unreadable one
       // is: the whole list must not fail for it.
       let listed;
+      let uneditable = null;
       try {
         listed = await getCollectionEntriesWithData(name);
       } catch (error) {
         if (!isContentPathError(error)) throw error;
         console.error(`Collection ${JSON.stringify(name)} cannot be listed:`, error.message);
+        if (error instanceof UneditableCollectionError) uneditable = error.message;
         listed = [];
       }
       const entries = listed.map(({ slug }) => slug);
@@ -385,6 +387,8 @@ export async function getAllCollections() {
         // instead of the raw slug. Slugs stay in `entries` for value/URL use.
         entryTitles,
         entryCount: entries.length,
+        // Why a collection AstroAdmin cannot edit has no entries here.
+        ...(uneditable ? { uneditable } : {}),
         schema: schemaInfo.schema || { type: 'object', properties: {} },
         discriminatedUnions: schemaInfo.discriminatedUnions || [],
         // Which blocks reference this collection (for component preview)

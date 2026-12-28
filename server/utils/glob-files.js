@@ -36,6 +36,18 @@ export class ContentPathError extends Error {
   }
 }
 
+/**
+ * A file() collection whose file the store cannot edit (assertEditableFile).
+ * The API answers as for any refused path; the collection list carries the
+ * message instead of showing the collection as merely empty.
+ */
+export class UneditableCollectionError extends ContentPathError {
+  constructor(message) {
+    super(message);
+    this.name = 'UneditableCollectionError';
+  }
+}
+
 /** @param {unknown} error @returns {boolean} */
 export function isContentPathError(error) {
   return Boolean(error) && error.code === 'INVALID_CONTENT_PATH';

@@ -247,12 +247,16 @@ export function formatJson(value, style, prefix = '') {
 }
 
 /**
- * The text span of each top-level element of a JSON array, or null when the
- * text is not one.
+ * The text span of each top-level element of a JSON array (or, with `opener`
+ * '{', of each `"key": value` member of an object), or null when the text is
+ * not one.
+ * @param {string} text
+ * @param {'['|'{'} [opener]
  * @returns {{open: number, close: number, spans: Array<[number, number]>}|null}
  */
-function topLevelElementSpans(text) {
-  const open = text.indexOf('[');
+function topLevelElementSpans(text, opener = '[') {
+  const closer = opener === '[' ? ']' : '}';
+  const open = text.indexOf(opener);
   if (open < 0 || text.slice(0, open).trim().replace(/^﻿/, '') !== '') return null;
   const spans = [];
   let position = open + 1;
@@ -260,7 +264,7 @@ function topLevelElementSpans(text) {
     while (position < text.length && /\s/.test(text[position])) position++;
   };
   skipSpace();
-  if (text[position] === ']') return { open, close: position, spans };
+  if (text[position] === closer) return { open, close: position, spans };
   while (position < text.length) {
     skipSpace();
     const start = position;
@@ -283,7 +287,7 @@ function topLevelElementSpans(text) {
     let end = position;
     while (end > start && /\s/.test(text[end - 1])) end--;
     spans.push([start, end]);
-    if (text[position] === ']') return { open, close: position, spans };
+    if (text[position] === closer) return { open, close: position, spans };
     if (text[position] !== ',') return null;
     position++;
   }
@@ -349,6 +353,86 @@ export function serializeJson(value, originalText = null) {
     candidate = `${formatJson(value, style)}${trailingNewline}`;
   }
   return jsonMatches(candidate, value) ? candidate : plain;
+}
+
+/** The members of a JSON object's text: each one's key and where its value starts. */
+function objectMembers(text) {
+  const layout = topLevelElementSpans(text, '{');
+  if (!layout) return null;
+  const members = layout.spans.map(([start, end]) => {
+    const keyText = text.slice(start, end).match(/^"(?:[^"\\]|\\.)*"/)[0];
+    const colon = text.slice(start + keyText.length, end).match(/^\s*:\s*/)[0];
+    return { key: JSON.parse(keyText), start, end, colon, valueStart: start + keyText.length + colon.length };
+  });
+  return { ...layout, members };
+}
+
+/**
+ * `edited` if it holds exactly `expected`, else `expected` written plainly
+ * (which cannot keep the place of number-like keys: JavaScript orders them).
+ */
+function faithfulObjectText(edited, expected) {
+  return jsonMatches(edited, expected) ? edited : `${JSON.stringify(expected, null, 2)}\n`;
+}
+
+/**
+ * The text of a JSON object file with one key set, every other byte kept. The
+ * text is edited rather than the object written out again: JavaScript puts
+ * number-like keys first, in number order, so `{"10": …, "2": …}` would come
+ * back reordered. An existing key keeps its place, a new one goes last. A
+ * repeated key is set at its last place, the one JSON.parse reads.
+ * @param {string} originalText - a JSON object
+ * @param {string} key
+ * @param {*} value
+ */
+export function setJsonMember(originalText, key, value) {
+  const expected = JSON.parse(originalText);
+  if (hasOwn(expected, key) && JSON.stringify(expected[key]) === JSON.stringify(value)) return originalText;
+  setOwn(expected, key, value);
+
+  const { open, close, members } = objectMembers(originalText);
+  const style = detectJsonStyle(originalText);
+  const newline = originalText.includes('\r\n') ? '\r\n' : '\n';
+  const valueText = (prefix) => formatJson(value, style, prefix).replace(/\n/g, newline);
+  const indentBefore = (position) => originalText.slice(0, position).match(/\n([ \t]*)$/)?.[1];
+  const existing = members.findLast((member) => member.key === key);
+  let edited;
+  if (existing) {
+    const prefix = indentBefore(existing.start) ?? '';
+    edited = originalText.slice(0, existing.valueStart) + valueText(prefix) + originalText.slice(existing.end);
+  } else if (members.length === 0) {
+    edited = `${originalText.slice(0, open + 1)}${newline}${style.indent}${JSON.stringify(key)}: ${valueText(style.indent)}${newline}${originalText.slice(close)}`;
+  } else {
+    const [first, second] = members;
+    const last = members[members.length - 1];
+    const separator = second ? originalText.slice(first.end, second.start) : `,${originalText.slice(open + 1, first.start)}`;
+    const member = `${JSON.stringify(key)}${first.colon}${valueText(indentBefore(first.start) ?? '')}`;
+    edited = originalText.slice(0, last.end) + separator + member + originalText.slice(last.end);
+  }
+  return faithfulObjectText(edited, expected);
+}
+
+/**
+ * The text of a JSON object file with one key taken out (every occurrence, if
+ * it is repeated), every other byte kept. See setJsonMember.
+ * @param {string} originalText - a JSON object
+ * @param {string} key
+ */
+export function removeJsonMember(originalText, key) {
+  const expected = JSON.parse(originalText);
+  delete expected[key];
+  let edited = originalText;
+  for (;;) {
+    const { open, close, members } = objectMembers(edited);
+    const index = members.findIndex((member) => member.key === key);
+    if (index < 0) break;
+    let [from, to] = [members[index].start, members[index].end];
+    if (members.length === 1) [from, to] = [open + 1, close];
+    else if (index < members.length - 1) to = members[index + 1].start;
+    else from = members[index - 1].end;
+    edited = edited.slice(0, from) + edited.slice(to);
+  }
+  return faithfulObjectText(edited, expected);
 }
 
 // ---------------------------------------------------------------------------
