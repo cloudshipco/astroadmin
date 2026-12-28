@@ -390,7 +390,7 @@ await checkAsync('a top-level card list item\'s problem is marked on its card, a
   showEntryProblems(form, validation);
   const message = form.querySelector('.field-problem');
   assert.ok(message, 'the problem is not marked on the list');
-  assert.equal(message.textContent, `${describeIssuePath('[1].title')}: ${validation.issues[0].message}`, 'it names the card');
+  assert.equal(message.textContent, `${describeIssuePath('[1].title')} cannot be empty.`, 'it names the card');
   const line = form.querySelector('.entry-problems li button');
   assert.ok(line, 'the summary line is not a button');
   assert.equal(line.textContent.startsWith('2 › Title'), true, line.textContent);

@@ -800,7 +800,7 @@ export function refusalText(problems, entries) {
     lines.push(`${entry.collection}/${entry.slug}${entry.locale ? ` (${entry.locale})` : ''}`);
     for (const issue of entry.issues || []) {
       const accepted = issue.accepted ? ` Accepted: ${issue.accepted.join(', ')}.` : '';
-      lines.push(`  ${issue.path || '(the entry)'}: ${issue.message}${accepted}`);
+      lines.push(`  ${issue.path || '(the entry)'}: ${issue.plain ? `${issue.plain}.` : `${issue.message}${accepted}`}`);
     }
   }
   return lines.join('\n');

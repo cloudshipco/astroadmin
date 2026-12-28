@@ -181,6 +181,7 @@ try {
     assert.equal(entry.issues.length, 1, JSON.stringify(entry.issues));
     assert.equal(entry.issues[0].path, 'link');
     assert.deepEqual(entry.issues[0].accepted, ['/home/about', '/home/contact'], 'the accepted values survive whole');
+    assert.equal(entry.issues[0].plain, 'must be one of: “/home/about”, “/home/contact”');
     assert.ok(body.check.output.includes('/home/about'), body.check.output);
     assert.ok(body.check.output.includes('pages/about'), body.check.output);
   });
@@ -221,7 +222,7 @@ try {
     const body = await refuse('locale', { 'src/content/pages/home.fr.md': '---\nheading: Accueil\n---\n' });
     assert.deepEqual(entriesOf(body), [{
       collection: 'pages', slug: 'home', locale: 'fr', editable: true,
-      issues: [{ path: 'title', message: entriesOf(body)[0].issues[0].message }],
+      issues: [{ path: 'title', message: entriesOf(body)[0].issues[0].message, plain: 'is required' }],
     }]);
   });
 
