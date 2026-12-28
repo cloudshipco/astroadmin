@@ -11,14 +11,10 @@
 
 import assert from 'node:assert';
 import { resolveLiveUrl, liveSiteHref } from '../ui/live-url.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-let failed = 0;
 // Every check runs even after a failure, so a red run shows each case's state.
-function check(name, fn) {
-  try { fn(); passed++; console.log(`✅ ${name}`); }
-  catch (e) { failed++; console.error(`❌ ${name}\n   ${e.message}`); }
-}
+const { check, finish } = createChecker();
 
 const site = 'https://example.com';
 
@@ -127,5 +123,4 @@ check('ordinary normalisation still works (positive control for the refusals)', 
     'https://example.com/x?next=//evil.example#//evil.example');
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exitCode = 1;
+finish();

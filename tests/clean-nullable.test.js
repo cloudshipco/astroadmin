@@ -13,19 +13,9 @@ import { z } from 'zod';
 import { z as z3 } from 'zod/v3';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { cleanEmptyValues } from '../ui/form-generator.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-let failed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const zod4 = z.toJSONSchema(z.object({
   group: z.object({ tags: z.array(z.string()).min(1).optional() }).nullable(),
@@ -44,7 +34,4 @@ for (const [label, schema] of [['zod 4', zod4], ['zod 3', zod3]]) {
     assert.deepEqual(data, { group: {} }, JSON.stringify(data));
   });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exit(1);
+finish();

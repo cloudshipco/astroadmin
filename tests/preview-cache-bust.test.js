@@ -12,21 +12,11 @@ import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 import { withCacheBuster } from '../ui/cache-bust.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
-let passed = 0;
-let failed = 0;
 
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 check('a URL with a query keeps its parameters and gains t', () => {
   const busted = withCacheBuster('http://localhost:4321/component-preview/team/ada?field=members', 123);
@@ -81,18 +71,7 @@ function previewDocument(loaded) {
 }
 const quietConsole = { log() {}, warn() {}, error() {} };
 
-async function checkAsync(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
-
-await checkAsync('updatePreview loads the iframe at a cache-busted URL that keeps ?field=', async () => {
+await check('updatePreview loads the iframe at a cache-busted URL that keeps ?field=', async () => {
   const loaded = [];
   const updatePreview = new Function('document', 'getPreviewPageUrl', 'escapeHtml', 'currentCollection',
     'lastPreviewScrollY', 'withCacheBuster', 'requestAnimationFrame', 'setTimeout', 'console',
@@ -104,7 +83,7 @@ await checkAsync('updatePreview loads the iframe at a cache-busted URL that keep
   assertBusted(loaded[0], 'updatePreview');
 });
 
-await checkAsync('updateVirtualPagePreview loads a cache-busted URL', async () => {
+await check('updateVirtualPagePreview loads a cache-busted URL', async () => {
   const loaded = [];
   const updateVirtualPagePreview = new Function('document', 'previewUrl', 'withCacheBuster',
     `${extractFunction('updateVirtualPagePreview')}\nreturn updateVirtualPagePreview;`)(
@@ -114,7 +93,7 @@ await checkAsync('updateVirtualPagePreview loads a cache-busted URL', async () =
   assertBusted(loaded[0], 'updateVirtualPagePreview');
 });
 
-await checkAsync('waitForContentChange polls cache-busted URLs that keep ?field=', async () => {
+await check('waitForContentChange polls cache-busted URLs that keep ?field=', async () => {
   const requested = [];
   const fetchStub = async (url) => {
     requested.push(url);
@@ -130,6 +109,4 @@ await checkAsync('waitForContentChange polls cache-busted URLs that keep ?field=
   for (const url of requested) assertBusted(url, 'waitForContentChange');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exit(1);
+finish();

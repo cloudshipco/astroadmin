@@ -20,6 +20,7 @@ import { simpleGit } from 'simple-git';
 import { buildResultForEditor, publishFailureMessage } from '../server/api/publish.js';
 import { runProductionBuildIn } from '../server/utils/build.js';
 import { readJson, failureText } from '../ui/api-response.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-failure-')));
@@ -36,18 +37,7 @@ process.env.XDG_CONFIG_HOME = emptyHome;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.EMAIL = '';
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 execFileSync('git', ['init', '-q', repo]);
 // Without this, git on a machine with a resolvable hostname invents user@host and
@@ -180,6 +170,4 @@ await check('a production build result for the editor: status only', async () =>
 });
 
 fs.rmSync(scratch, { recursive: true, force: true });
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exit(1);
+finish();

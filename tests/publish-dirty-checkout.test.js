@@ -24,6 +24,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const astroadminRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-dirty-')));
@@ -140,20 +141,15 @@ function assertNoServerText(body) {
     `no file name or git text in ${text}`);
 }
 
-let passed = 0;
-async function check(name, fn) {
+const checker = createChecker();
+// Each check starts from the remote's state, whether or not the last passed.
+const check = (name, run) => checker.check(name, async () => {
   try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
+    await run();
   } finally {
-    // Each check starts from the remote's state, whether or not the last passed.
     resetSite();
   }
-}
+});
 
 // Uncommitted changes that are not the editor's, each with an incoming
 // change that does not touch it.
@@ -296,6 +292,4 @@ try {
   server.close();
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
-
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
-process.exit(process.exitCode || 0);
+checker.finish();

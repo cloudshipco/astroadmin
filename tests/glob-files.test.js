@@ -23,6 +23,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { createRequire } from 'module';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-glob-files-')));
@@ -34,17 +35,7 @@ const { findMatchingFiles, matchesAnyPattern, CONTENT_EXTENSIONS } = await impor
 const astroRequire = createRequire(path.join(repoRoot, 'node_modules/astro/package.json'));
 const { glob: astroGlob } = await import(astroRequire.resolve('tinyglobby'));
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const base = path.join(scratch, 'site/src/content/pages');
 const outside = path.join(scratch, 'outside');
@@ -125,7 +116,5 @@ await check('a missing base directory lists nothing', async () => {
   assert.deepEqual(await findMatchingFiles(path.join(scratch, 'missing'), ['**/*.md']), []);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
 fs.rmSync(scratch, { recursive: true, force: true });
-process.exit(process.exitCode || 0);
+finish();

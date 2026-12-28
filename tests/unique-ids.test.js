@@ -15,6 +15,7 @@
 
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -31,18 +32,7 @@ window.confirm = () => true;
 
 const fg = await import('../ui/form-generator.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 function duplicateIds() {
   const counts = new Map();
@@ -151,5 +141,4 @@ await check('with the item modal open over the form, no id is duplicated', async
   assert.deepEqual(duplicateIds(), []);
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+finish();

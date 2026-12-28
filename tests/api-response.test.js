@@ -21,20 +21,11 @@ import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 import { readJson, tooManyRequestsMessage, failureText, ApiResponseError } from '../ui/api-response.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers } });
 const text = (status, body, headers = {}) => new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', ...headers } });
@@ -114,5 +105,4 @@ await check('no file in ui/ parses a response body itself', () => {
   assert.deepEqual(offenders, []);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

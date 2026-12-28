@@ -16,18 +16,9 @@ import {
   hashPassword,
   authConfigWarnings,
 } from '../server/utils/auth.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exit(1);
-  }
-}
+const { check, finish } = createChecker();
 
 console.log('\n🧪 Auth helpers\n' + '='.repeat(40));
 
@@ -70,6 +61,4 @@ await check('authConfigWarnings: dev is silent, prod flags weak config', () => {
   assert.deepEqual(authConfigWarnings(strong, true), [], 'no warnings when hardened');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(0);
+finish();

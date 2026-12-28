@@ -22,6 +22,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -37,18 +38,7 @@ globalThis.confirm = () => true;
 
 const { generateForm, extractFormData, setupFormHandlers, bindOriginalValues } = await import('../ui/form-generator.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 // The same serializer the schema parser uses for a zod 4 site.
 const toSchema = (zodSchema) => z.toJSONSchema(zodSchema, { reused: 'inline', unrepresentable: 'any', io: 'input' });
@@ -226,5 +216,4 @@ await check('a label also reaches a gallery, blocks and reference pickers (an <x
   assert.ok(html.includes('>Team '), 'positive control: an unlabelled <x>Ids list is still labelled by its collection');
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+finish();

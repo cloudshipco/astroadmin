@@ -34,6 +34,7 @@ import os from 'os';
 import path from 'path';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-autosave-leave-')));
@@ -66,17 +67,7 @@ export const collections = {
 const ENTRY_FILES = ['reload', 'close', 'navigate', 'large', 'stale', 'retry', 'invalid', 'order', 'quota', 'navflush', 'navflush-b', 'navfail', 'navlost', 'logout', 'keepalive', 'untouched'];
 for (const slug of ENTRY_FILES) writeProjectFile(`src/content/pages/${slug}.md`, `---\ntitle: Start\n---\nBody.\n`);
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const entryText = (slug) => { try { return fs.readFileSync(path.join(projectRoot, `src/content/pages/${slug}.md`), "utf8"); } catch { return ""; } };
 
@@ -456,6 +447,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

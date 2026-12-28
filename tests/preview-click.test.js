@@ -9,18 +9,9 @@
 import assert from 'assert';
 import { Window } from 'happy-dom';
 import { adminPreviewScript } from '../integration/index.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 /**
  * A preview page with the injected script running in it.
@@ -143,5 +134,4 @@ await check('highlightField for a field with no element (or not a string) outlin
   assert.deepEqual(page.highlighted(), []);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

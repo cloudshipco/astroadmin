@@ -47,6 +47,7 @@ import os from 'os';
 import path from 'path';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const fixtures = path.join(repoRoot, 'tests/fixtures/video');
@@ -147,17 +148,7 @@ async function waitUntil(predicate, what, timeoutMs = 5000) {
   throw new Error(typeof what === 'function' ? what() : what);
 }
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -669,4 +660,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
+finish();

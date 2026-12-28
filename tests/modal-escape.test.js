@@ -22,6 +22,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -42,18 +43,7 @@ const { generateForm, extractFormData, setupFormHandlers, bindOriginalValues } =
 const { openImageLibrary, closeImageLibrary } = await import('../ui/image-library.js');
 const { openSingleItemEditor } = await import('../ui/array-editor.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const click = (element) => element.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
@@ -237,6 +227,4 @@ await check('a key other than Escape closes nothing', async () => {
   assert.equal(isOpen(galleryModal), false, 'positive control: Escape still closes it');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exit(1);
+finish();

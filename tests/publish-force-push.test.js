@@ -28,6 +28,7 @@ import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-force-push-')));
 const cleanEnv = () => {
@@ -48,18 +49,7 @@ const writeFile = (root, relativePath, content) => {
 
 const { createGitClient, pushIfAstroAccepts } = await import('../server/api/publish.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 /** Commit `file` in the checkout and publish it as the editor's routes do. */
 async function publish(checkout, file) {
@@ -337,11 +327,7 @@ try {
     git(checkout, 'reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all');
     fs.rmSync(path.join(checkout, '.git/logs'), { recursive: true, force: true });
   });
-  console.log(`\n📊 ${passed} passed, ${failed} failed.`);
-} catch (error) {
-  console.error(error);
-  failed++;
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
-process.exitCode = failed > 0 ? 1 : 0;
+finish();

@@ -13,24 +13,12 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-import-'));
 
-let passed = 0;
-// Failure sentinel: already reported by check(), just unwinds to the outer
-// catch so the finally cleanup still runs (process.exit would skip it).
-class CheckFailed extends Error {}
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    throw new CheckFailed(name);
-  }
-}
+const { check, finish } = createChecker();
 
 try {
   fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(tmpRoot, 'node_modules'), 'dir');
@@ -161,14 +149,7 @@ export const collections = { pages, broken };
     await assert.rejects(() => importFiles(), SyntaxError);
     assert.equal(getEntry('pages', 'contact'), null, 'new page was not partially imported');
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
-} catch (error) {
-  if (!(error instanceof CheckFailed)) {
-    console.error(`❌ Test setup failed\n   ${error.stack || error.message}`);
-  }
-  process.exitCode = 1;
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

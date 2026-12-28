@@ -20,6 +20,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-git-env-')));
 const remoteDir = path.join(tempRoot, 'remote.git');
@@ -102,18 +103,7 @@ await new Promise((resolve) => server.once('listening', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const sameOrigin = { 'Sec-Fetch-Site': 'same-origin', Origin: base };
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 try {
   console.log('\n🧪 The environment git is given\n' + '='.repeat(40));
@@ -178,13 +168,8 @@ try {
     delete process.env.GIT_DIR;
     delete process.env.GIT_WORK_TREE;
   }
-
-  console.log(`\n📊 ${passed} passed, ${failed} failed.`);
-} catch (error) {
-  console.error(error);
-  failed++;
 } finally {
   server.close();
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
-process.exitCode = failed > 0 ? 1 : 0;
+finish();

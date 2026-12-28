@@ -18,13 +18,9 @@ import {
   insertImage,
   codeBlock,
 } from '../ui/markdown-transforms.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-function check(name, fn) {
-  fn();
-  console.log(`✅ ${name}`);
-  passed++;
-}
+const { check, finish } = createChecker();
 
 // --- wrapInline -------------------------------------------------------------
 check('bold wraps the selection', () => {
@@ -251,4 +247,4 @@ check('heading treats a whitespace-only line as blank in a mixed selection', () 
   assert.strictEqual(r.value, '## a\n   \n## b');
 });
 
-console.log(`\n${passed} passed`);
+finish();

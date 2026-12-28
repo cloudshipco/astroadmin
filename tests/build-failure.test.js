@@ -15,22 +15,13 @@
  */
 
 import assert from 'assert';
+import { createChecker } from './helpers/check.js';
 
 const {
   astroIdForFile, buildProblems, globEntryId, describeCode, findErrorCodes, NO_CODE_MESSAGE, parseFailureKeys,
 } = await import('../server/utils/build-failure.js');
 
-let passed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.log(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const E = '\u001b';
 const SITE = '/srv/sites/site-a/check/worktree';
@@ -199,10 +190,7 @@ ${STACK}`;
       for (const sign of SIGNS) assert.equal(body.includes(sign), false, `"${text}" -> ${body} carries "${sign}"`);
     }
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   // nothing on disk
 }
-process.exit(process.exitCode || 0);
+finish();

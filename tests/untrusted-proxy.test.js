@@ -27,6 +27,7 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-untrusted-proxy-')));
@@ -58,17 +59,7 @@ export const collections = {
 `);
 writeProjectFile('src/content/pages/home.md', '---\ntitle: Home\n---\nHome.\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 /** Every console.log / console.warn line written while `fn` runs. */
 async function captureLog(fn) {
@@ -303,6 +294,4 @@ await check('the warning repeats once the interval has passed, not before', asyn
 });
 
 fs.rmSync(projectRoot, { recursive: true, force: true });
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(process.exitCode || 0);
+finish();

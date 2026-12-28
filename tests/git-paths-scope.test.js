@@ -18,6 +18,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-git-paths-scope-')));
@@ -58,17 +59,7 @@ const PACKAGE_EDIT = JSON.stringify({ type: 'module', name: 'site', scripts: { p
 writeProjectFile('package.json', PACKAGE_EDIT);
 writeProjectFile('src/content/pages/home.md', '---\ntitle: Home edited\n---\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 globalThis.__testGitPaths = ['src/content'];
 const { createServer } = await import('../server/index.js');
@@ -137,5 +128,4 @@ await check("a root entry beside a real one keeps the real one: ['./', 'src/cont
 
 server.close();
 fs.rmSync(projectRoot, { recursive: true, force: true });
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
-process.exit(process.exitCode || 0);
+finish();

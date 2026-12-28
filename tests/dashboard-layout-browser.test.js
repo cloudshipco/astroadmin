@@ -32,6 +32,7 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-dashboard-layout-')));
@@ -69,17 +70,7 @@ runGit('init', '-q', '-b', 'main');
 runGit('add', '-A');
 runGit('commit', '-q', '-m', 'Initial');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 /**
  * Measure, in the page, each element matching `selectors` (hidden ones are
@@ -259,4 +250,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
+finish();

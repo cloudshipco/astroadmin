@@ -44,22 +44,12 @@ import fs from 'fs';
 import path from 'path';
 import { Window } from 'happy-dom';
 import { readJson } from '../ui/api-response.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const source = fs.readFileSync(path.join(repoRoot, 'ui/dashboard.js'), 'utf8');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 function extractFunction(name) {
   const match = source.match(new RegExp(`\\n((?:async )?function ${name}\\([\\s\\S]*?\\n\\})\\n`));
@@ -468,6 +458,4 @@ await check('any other failure is still "Failed to publish" with the server\'s m
   assert.equal(shown.type, 'notification-error', shown.type);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exit(1);
+finish();

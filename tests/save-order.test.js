@@ -20,6 +20,7 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-save-order-')));
@@ -47,17 +48,7 @@ export const collections = {
 for (const slug of ['ordered', 'clients', 'malformed', 'failed', 'burst', 'reading', 'idle']) writeProjectFile(`src/content/pages/${slug}.md`, '---\ntitle: Start\n---\nBody.\n');
 writeProjectFile('src/data/people.json', JSON.stringify([{ id: 'ada', name: 'Ada' }, { id: 'bo', name: 'Bo' }], null, 2) + '\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -206,6 +197,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

@@ -17,12 +17,12 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(path.join(dir, '../ui/dashboard.js'), 'utf8');
 
-let passed = 0;
-function check(name, fn) { fn(); console.log(`✅ ${name}`); passed++; }
+const { check, finish } = createChecker();
 
 // Every COMPLETE <textarea ...> opening tag that mounts #markdown-body, matched
 // regardless of attribute order (so `name=` placed before the id can't slip by).
@@ -103,4 +103,4 @@ check('the editor→preview click handler matches the body via data-content-fiel
   );
 });
 
-console.log(`\n${passed} passed`);
+finish();

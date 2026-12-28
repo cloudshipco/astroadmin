@@ -24,6 +24,7 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-build-deploy-')));
 const projectRoot = path.join(scratch, 'site-a');
@@ -60,6 +61,9 @@ delete process.env.NODE_ENV; // development: no session store under /data
 delete process.env.ADMIN_PASSWORD_HASH;
 delete process.env.ASTROADMIN_CONTENT_STORE;
 
+// Made before the capture below, so its lines are printed, not captured.
+const { check, finish } = createChecker();
+
 // The server log: everything the app writes, kept for the positive controls.
 const serverLog = [];
 for (const level of ['log', 'warn', 'error']) {
@@ -82,18 +86,6 @@ function assertNoServerPath(label, body) {
 function assertLogged(mark, ...fragments) {
   const logged = serverLog.slice(mark).join('\n');
   for (const fragment of fragments) assert.ok(logged.includes(fragment), `positive control: the server log has ${fragment}; it has:\n${logged.slice(0, 2000)}`);
-}
-
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    report(`✅ ${name}`);
-  } catch (error) {
-    report(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
 }
 
 const { createServer } = await import('../server/index.js');
@@ -154,11 +146,8 @@ try {
       fs.rmSync(failFlag);
     }
   });
-
-  report('='.repeat(40));
-  report(`\n📊 ${passed} checks passed.\n`);
 } finally {
   server.close();
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-process.exit(process.exitCode || 0);
+finish();

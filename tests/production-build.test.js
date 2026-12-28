@@ -30,22 +30,13 @@ import os from 'os';
 import path from 'path';
 import { runProductionBuildIn } from '../server/utils/build.js';
 import { cappedOutput } from '../server/utils/astro-check.js';
+import { createChecker } from './helpers/check.js';
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-production-build-')));
 const site = path.join(scratch, 'site');
 fs.mkdirSync(site);
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 /** A `build.production` that runs `script` (written to a file) with /bin/sh. */
 function buildCommand(name, script) {
@@ -234,7 +225,5 @@ await check('a successful and a failing build report as before', async () => {
   assert.match(failed.output, /broken/);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
 fs.rmSync(scratch, { recursive: true, force: true });
-process.exit(process.exitCode || 0);
+finish();

@@ -30,6 +30,7 @@ import os from 'os';
 import path from 'path';
 import { linkNodeModules, sharedAstroStore } from './link-node-modules.js';
 import { componentPreviewPath } from '../ui/preview-routes.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const siteDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-component-preview-')));
@@ -119,17 +120,7 @@ fs.mkdirSync(path.join(siteDir, 'node_modules', 'astroadmin'));
 fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(siteDir, 'node_modules', 'astroadmin', 'package.json'));
 fs.cpSync(path.join(repoRoot, 'integration'), path.join(siteDir, 'node_modules', 'astroadmin', 'integration'), { recursive: true });
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 let server = null;
 try {
@@ -263,12 +254,9 @@ try {
       assert.deepEqual(members, [name], `${id} under /docs`);
     }
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   // A dev server that failed to start can hang in stop(); never let that hold the suite.
   if (server) await Promise.race([server.stop(), new Promise((resolve) => setTimeout(resolve, 10000))]);
   fs.rmSync(siteDir, { recursive: true, force: true });
 }
-process.exit(process.exitCode || 0);
+finish();

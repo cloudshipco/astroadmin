@@ -63,6 +63,15 @@ try {
     assert.match(run.output, /not awaited/);
   });
 
+  check('its lines are printed though the file captures console', () => {
+    const run = runCase('captured', "const captured = []; console.log = console.error = (line) => captured.push(line);"
+      + " check('good', () => {}); check('bad', () => { throw new Error('boom'); }); finish(); if (captured.length > 0) process.exitCode = 3;");
+    assert.equal(run.status, 1, run.output);
+    assert.match(run.output, /✅ good/);
+    assert.match(run.output, /❌ bad\n.*boom/);
+    assert.equal(run.lastLine, '1 passed, 1 failed.');
+  });
+
   check('a failure the file records itself is not cleared', () => {
     const run = runCase('own-failure', "check('a', () => {}); process.exitCode = 1; finish();");
     assert.equal(run.status, 1, run.output);

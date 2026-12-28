@@ -38,6 +38,7 @@ import { execFile, execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-git-hardening-')));
@@ -198,18 +199,7 @@ function developerPushes(relativePath, content) {
   git(developerClone, 'push', '-q');
 }
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 // --- Control: the plants are live under plain git ----------------------------
 
@@ -457,14 +447,9 @@ try {
     assert.equal(show.status, 200, JSON.stringify(show.body));
     assert.match(show.body.content, /About \(signed\)/);
   });
-
-  console.log(`\n📊 ${passed} passed, ${failed} failed.`);
-} catch (error) {
-  console.error(error);
-  failed++;
 } finally {
   server.close();
   authServer.kill();
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
-process.exitCode = failed > 0 ? 1 : 0;
+finish();

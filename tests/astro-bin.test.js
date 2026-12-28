@@ -24,6 +24,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-astro-bin-'));
@@ -72,16 +73,7 @@ function makeSite(name) {
   return site;
 }
 
-let failures = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failures++;
-    console.error(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 // The positive control for the fake runners: they are on PATH and log.
 await check('the fake package runner is first on PATH and records calls', async () => {
@@ -163,8 +155,4 @@ await check('the default command quotes paths and keeps its fixed arguments plai
 });
 
 fs.rmSync(tempRoot, { recursive: true, force: true });
-if (failures > 0) {
-  console.error(`\n${failures} failed`);
-  process.exit(1);
-}
-console.log('\nAll astro-bin tests passed');
+finish();
