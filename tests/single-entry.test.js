@@ -16,8 +16,10 @@
  *     only, and then no other;
  *   - a stray second entry can be edited and deleted, the fixed one not; where
  *     only the config says so, any can be deleted until one is left;
+ *   - a file() collection stored as an OBJECT is keyed by its keys, so a
+ *     literal `id` inside its entries does not make it single-entry;
  *   - `singletons` naming an undeclared collection is a warning, once.
- * The buttons are checked in Chromium by new-entry-browser.test.js.
+ * Translations are single-entry-translations.test.js's. The buttons are checked in Chromium by new-entry-browser.test.js.
  *
  *   bun tests/single-entry.test.js     (<1 s)
  */
@@ -28,6 +30,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zodToJsonSchema from 'zod-to-json-schema';
 import { z as zod3 } from 'zod/v3';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-single-entry-')));
@@ -61,6 +64,7 @@ export const collections = {
   missing: list('missing', { id: z.literal('fixed'), title }),
   stray: list('stray', { id: z.literal('real'), title }),
   people: list('people', { id: z.string(), title }),
+  keyed: list('keyed', { id: z.literal('settings'), title }),
   eitherKey: list('eitherKey', { id: z.literal('a').optional(), slug: z.string(), title }),
   banner: folder('banner', { title }),
   emptyBanner: folder('emptyBanner', { title }),
@@ -72,23 +76,13 @@ writeProjectFile('src/data/bySlug.json', json([{ slug: 'only', title: 'S' }]));
 writeProjectFile('src/data/numbered.json', json([{ id: 1, title: 'S' }]));
 writeProjectFile('src/data/stray.json', json([{ id: 'real', title: 'S' }, { id: 'copy', title: 'C' }]));
 writeProjectFile('src/data/people.json', json([{ id: 'ada', title: 'Ada' }]));
+writeProjectFile('src/data/keyed.json', json({ en: { id: 'settings', title: 'E' } }));
 writeProjectFile('src/data/eitherKey.json', json([{ slug: 'b', title: 'B' }]));
 writeProjectFile('src/content/banner/one.json', json({ title: 'One' }));
 writeProjectFile('src/content/banner/two.json', json({ title: 'Two' }));
 writeProjectFile('src/content/literalInFolder/x.json', json({ id: 'x', title: 'X' }));
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const warnings = [];
 const realWarn = console.warn;
@@ -133,6 +127,7 @@ try {
       missing: { entryId: 'fixed', canCreate: true, keep: [] },
       stray: { entryId: 'real', canCreate: false, keep: ['real'] },
       people: null,
+      keyed: null,
       eitherKey: null,
       banner: { entryId: null, canCreate: false, keep: [] },
       emptyBanner: { entryId: null, canCreate: true, keep: [] },
@@ -191,6 +186,14 @@ try {
     assert.deepEqual(readJsonFile('src/data/people.json'), []);
   });
 
+  await check('an object file with a literal id inside its entries takes a second key, and gives it up', async () => {
+    const created = await save('keyed', 'fr', { id: 'settings', title: 'F' });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.deepEqual(readJsonFile('src/data/keyed.json'), { en: { id: 'settings', title: 'E' }, fr: { id: 'settings', title: 'F' } });
+    assert.equal((await remove('keyed', 'en')).status, 200);
+    assert.deepEqual(Object.keys(readJsonFile('src/data/keyed.json')), ['fr']);
+  });
+
   await check('`singletons` naming an undeclared collection warns once', async () => {
     const named = warnings.filter((line) => line.includes('"bannner"'));
     assert.equal(named.length, 1, JSON.stringify(warnings));
@@ -208,5 +211,4 @@ try {
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exitCode = 1;
+finish();

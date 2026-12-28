@@ -11,13 +11,21 @@
  *   - it is a file() collection whose schema pins the entry's identity with a
  *     literal: `id: z.literal('site-settings')`, or, where entries are keyed
  *     by slug, `slug: z.literal(...)` with no `id` declared (Astro's file()
- *     loader keys an entry by `id ?? slug`). No other entry can be valid; or
+ *     loader keys an entry by `id ?? slug`). No other entry can be valid.
+ *     Not where the file is an object: its keys are the entry ids, so every
+ *     entry can hold the same literal; or
  *   - `singletons` in astroadmin.config.js names it (any loader).
+ *
+ * On a site with translations an entry is several files, and what may not be
+ * deleted is one FILE: the last one in the default language, whatever
+ * translations are left, since none of them stands in for it; or, where
+ * there is none, the last file. Any other translation can be deleted.
  */
 
 import { getConfig } from '../config.js';
 import { loadSchemas } from './collections.js';
-import { listSlugs } from './content.js';
+import { contentExists, getAvailableLocales, listSlugs } from './content.js';
+import { isObjectFile } from './schema-parser.js';
 
 export const CREATE_REFUSED = 'This collection holds one entry only, so another cannot be added.';
 export const DELETE_REFUSED = 'This entry cannot be deleted: the site always needs it.';
@@ -30,6 +38,9 @@ export const DELETE_REFUSED = 'This entry cannot be deleted: the site always nee
  * @property {string[]} keep - the entries that may not be deleted. A stray
  *   entry beside the fixed one can be; where no name is fixed, any can be
  *   until one is left.
+ * @property {string|null} [keepLocale] - with translations, the language of
+ *   the kept entry's file that may not be deleted (null: a file with no
+ *   language in its name); its other translations can be
  */
 
 /**
@@ -79,15 +90,42 @@ export async function singletonOf(collection, entries = null) {
     return null; // every other path reports a config that cannot be read
   }
   if (!Object.hasOwn(schemas, collection)) return null;
-  const entryId = pinnedEntryId(schemas[collection]);
-  if (entryId === null && !configuredSingletons(await getConfig(), schemas).includes(collection)) return null;
+  const fullConfig = await getConfig();
+  let entryId = pinnedEntryId(schemas[collection]);
+  if (entryId !== null && isObjectFile(fullConfig.paths.projectRoot, schemas[collection].loaderFilePath)) entryId = null;
+  if (entryId === null && !configuredSingletons(fullConfig, schemas).includes(collection)) return null;
 
   const slugs = entries ?? await listSlugs(collection);
   if (entryId !== null) {
     const exists = slugs.includes(entryId);
     return { entryId, canCreate: !exists, keep: exists ? [entryId] : [] };
   }
-  return { entryId: null, canCreate: slugs.length === 0, keep: slugs.length === 1 ? [...slugs] : [] };
+  const canCreate = slugs.length === 0;
+  if (!fullConfig.i18n?.enabled || schemas[collection].loaderType === 'file') {
+    return { entryId: null, canCreate, keep: slugs.length === 1 ? [...slugs] : [] };
+  }
+  const lastFile = lastFileNeeded(await translationsOf(collection, slugs, fullConfig.i18n.locales), fullConfig.i18n.defaultLocale);
+  return { entryId: null, canCreate, keep: lastFile ? [lastFile.slug] : [], ...(lastFile ? { keepLocale: lastFile.locale } : {}) };
+}
+
+/**
+ * Every file of a collection's entries. A file with no language in its name
+ * (`locale: null`) is the default language's too.
+ * @returns {Promise<Array<{slug: string, locale: string|null}>>}
+ */
+async function translationsOf(collection, slugs, locales) {
+  const files = await Promise.all(slugs.map(async (slug) => {
+    const available = await getAvailableLocales(collection, slug, locales);
+    return [...(await contentExists(collection, slug, null) ? [null] : []), ...available].map((locale) => ({ slug, locale }));
+  }));
+  return files.flat();
+}
+
+/** The one file a single-entry collection cannot lose, or null while others would do. */
+function lastFileNeeded(files, defaultLocale) {
+  const inDefaultLanguage = files.filter(({ locale }) => locale === null || locale === defaultLocale);
+  const candidates = inDefaultLanguage.length > 0 ? inDefaultLanguage : files;
+  return candidates.length === 1 ? candidates[0] : null;
 }
 
 /**
@@ -102,10 +140,14 @@ export async function createRefusal(collection, slug) {
   return canCreate && (entryId === null || entryId === slug) ? null : CREATE_REFUSED;
 }
 
-/** Why an entry may not be deleted, or null. */
-export async function deleteRefusal(collection, slug) {
+/**
+ * Why an entry (on a site with translations, its file in `locale`) may not be
+ * deleted, or null.
+ */
+export async function deleteRefusal(collection, slug, locale = null) {
   const singleton = await singletonOf(collection);
-  return singleton?.keep.includes(slug) ? DELETE_REFUSED : null;
+  if (!singleton?.keep.includes(slug)) return null;
+  return singleton.keepLocale === undefined || singleton.keepLocale === locale ? DELETE_REFUSED : null;
 }
 
 /** A single-entry collection's slugs; null, without listing, for any other. */

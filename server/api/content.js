@@ -327,7 +327,7 @@ router.delete('/:collection/:slug', async (req, res) => {
     const { collection, slug } = req.params;
     const locale = await getLocaleFromRequest(req);
 
-    const refusal = await deleteRefusal(collection, slug);
+    const refusal = await deleteRefusal(collection, slug, locale);
     if (refusal) return res.status(409).json({ success: false, error: 'Entry not deleted', message: refusal });
 
     const result = await deleteContent(collection, slug, locale);

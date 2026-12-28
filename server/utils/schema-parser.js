@@ -51,7 +51,7 @@ function markFileEntryId(jsonSchema) {
  * not marked. A missing or unreadable file counts as a list, as the store
  * creates it.
  */
-function isObjectFile(projectRoot, loaderFilePath) {
+export function isObjectFile(projectRoot, loaderFilePath) {
   if (typeof loaderFilePath !== 'string') return false;
   try {
     const filePath = path.isAbsolute(loaderFilePath) ? loaderFilePath : path.resolve(projectRoot, loaderFilePath);
