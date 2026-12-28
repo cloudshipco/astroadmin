@@ -36,6 +36,8 @@ previewed.
   them reliably. Export an MP4 instead (H.264, which every browser plays).
 - **At most 20MB.** About 20 seconds at 720p fits. The editor checks the
   size before uploading.
+- The place a video was filmed is removed when it is uploaded. See
+  [Where a photo was taken](./configuration.md#where-a-photo-was-taken).
 - Uploads go to `public/images/` and are committed and pushed on Publish
   like images. Every video an editor replaces stays in the repo's history.
   GitHub warns at 50MB per file and refuses files over 100MB.

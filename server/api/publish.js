@@ -27,6 +27,7 @@ import { listSlugs } from '../utils/content.js';
 import { resolveLiveUrl } from '../../ui/live-url.js';
 import { buildProblems } from '../utils/build-failure.js';
 import { withCheckoutExclusive } from '../utils/checkout-lock.js';
+import { cleanChangedMedia } from '../utils/clean-changed-media.js';
 import { filterDriverInUse } from '../utils/filter-attributes.js';
 import { getAllowedGitPaths } from '../utils/git-paths.js';
 import { makeWorktreeDir, removeOwnStaleWorktrees, removeWorktree, worktreeAdminDir } from '../utils/throwaway-worktree.js';
@@ -135,10 +136,10 @@ export function withGitLock(task) {
  * @param {object} fullConfig
  * @param {import('simple-git').SimpleGit} git
  * @param {{commit?: () => Promise<object|null>, onlyIfCommitted?: boolean}} [options]
- * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, commitResult: object|null, pushed: boolean, pushError: string|null, check: import('../utils/astro-check.js').AstroCheckResult|null}>}
+ * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, commitResult: object|null, mediaWarnings: import('../utils/clean-changed-media.js').MediaWarning[], pushed: boolean, pushError: string|null, check: import('../utils/astro-check.js').AstroCheckResult|null}>}
  */
 export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyIfCommitted = false } = {}) {
-  const outcome = { blocked: false, blockedReason: null, conflict: false, localChanges: false, commitResult: null, pushed: false, pushError: null, check: null };
+  const outcome = { blocked: false, blockedReason: null, conflict: false, localChanges: false, commitResult: null, mediaWarnings: [], pushed: false, pushError: null, check: null };
   const prepared = await commitInCheckout(git, commit, {
     rebase: (commitResult) => !(onlyIfCommitted && !commitResult),
     pushes: true,
@@ -148,6 +149,7 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
   outcome.conflict = prepared.conflict;
   outcome.localChanges = prepared.localChanges;
   outcome.commitResult = prepared.commitResult;
+  outcome.mediaWarnings = prepared.mediaWarnings;
   if (!prepared.ready) return outcome;
   const { upstream } = prepared;
 
@@ -185,11 +187,11 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
  * (when `commit` is given) and, when `rebase(commitResult)` says so, rebase
  * onto the upstream. `ready` means go on to check and push. Also the commit
  * route's path when it does not push.
- * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, ready: boolean, commitResult: object|null, upstream: {remote: string, ref: string}|null}>}
+ * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, ready: boolean, commitResult: object|null, mediaWarnings: import('../utils/clean-changed-media.js').MediaWarning[], upstream: {remote: string, ref: string}|null}>}
  */
 export function commitInCheckout(git, commit, { rebase = () => false, pushes = false } = {}) {
   return withCheckoutExclusive(async () => {
-    const prepared = { blocked: false, blockedReason: null, conflict: false, localChanges: false, ready: false, commitResult: null, upstream: null };
+    const prepared = { blocked: false, blockedReason: null, conflict: false, localChanges: false, ready: false, commitResult: null, mediaWarnings: [], upstream: null };
     // First, before any git command that could look inside one: a
     // submodule is its own repository, with its own config and hooks, and
     // `git add` runs its filters. (The publish check refuses gitlinks too.)
@@ -241,6 +243,7 @@ export function commitInCheckout(git, commit, { rebase = () => false, pushes = f
     // reach past it (lastKnownBase).
     const headBeforeCommit = await headCommit(git);
     if (commit) {
+      prepared.mediaWarnings = await cleanChangedMedia(git); // photos' locations (#105)
       try {
         prepared.commitResult = await commit();
       } catch (error) {
@@ -899,9 +902,10 @@ export async function publishHandler(req, res) {
     let committed = false;
     let pushed = false;
     let commitResult = null;
+    let mediaWarnings = [];
     if (gitEnabled) {
       const outcome = await withGitLock(() => runGitStep(fullConfig, commitMessage));
-      ({ pushed, commitResult } = outcome);
+      ({ pushed, commitResult, mediaWarnings } = outcome);
       committed = Boolean(commitResult);
       if (outcome.blocked) {
         return res.status(409).json(blockedBody(outcome.blockedReason));
@@ -933,6 +937,7 @@ export async function publishHandler(req, res) {
           committed,
           pushed,
           commit: commitInfo(commitResult),
+          mediaWarnings,
           build: buildResult,
           deploy: null,
           message: gitEnabled ? 'Published to git, but build failed' : 'Build failed',
@@ -951,6 +956,7 @@ export async function publishHandler(req, res) {
           committed,
           pushed,
           commit: commitInfo(commitResult),
+          mediaWarnings,
           build: buildResult,
           deploy: { success: false, error: DEPLOY_FAILED_MESSAGE },
           message: 'Built, but deployment failed',
@@ -964,6 +970,7 @@ export async function publishHandler(req, res) {
       committed,
       pushed,
       commit: commitInfo(commitResult),
+      mediaWarnings,
       build: buildResult,
       deploy: deployResult,
       message: buildPublishMessage({ gitEnabled, committed, pushed, deployResult }),

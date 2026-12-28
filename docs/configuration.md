@@ -355,6 +355,40 @@ site without that service fails the build, and so the publish check. The
 focal point needs no setting. See [Focal point](./optimised-images.md#focal-point)
 and [Crop](./optimised-images.md#crop).
 
+### Where a photo was taken
+
+A phone writes the place a photo was taken into the file, and anyone can
+download the file from the site. So the editor removes from every upload,
+before it is stored:
+
+- the location: GPS position, and place names such as the city or street
+- camera and lens serial numbers, and the camera owner's name
+- the camera maker's private notes, which can hold any of these (Apple's
+  are kept)
+
+The picture is not re-encoded. Its orientation, colour profile, copyright,
+artist, credit and other details stay, and a file with nothing to remove is
+stored byte for byte. JPEG, PNG, WebP, AVIF, GIF, MP4 and WebM files are
+covered, and photos embedded in an SVG.
+
+If a file holds a location that cannot be removed safely (a GoPro video's
+position track, say), the upload is refused and the editor is asked for a
+copy without it.
+
+Publish and Commit check new and changed photos and videos under `git.paths`
+as well, for files that were copied in by hand. One that cannot be cleaned
+does not stop the publish: it is logged, and named in the publish response's
+`mediaWarnings`. Files already published are not changed, and neither
+is the repository's history.
+
+To keep everything the camera wrote:
+
+```javascript
+export default {
+  images: { stripLocation: false },
+};
+```
+
 ## Translations
 
 ```javascript
