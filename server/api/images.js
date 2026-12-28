@@ -445,9 +445,16 @@ const storage = multer.diskStorage({
   destination: async (req, file, cb) => {
     try {
       const stagingDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'astroadmin-upload-'));
+      // Once only: two removals of one folder at once can fail with EFAULT
+      // under Bun, and an unhandled rejection ends the server (#95).
+      let removal = null;
       const removeStaging = () => {
-        fs.rm(stagingDirectory, { recursive: true, force: true }).catch(() => {});
+        removal ??= fs.rm(stagingDirectory, { recursive: true, force: true }).catch((error) => {
+          console.error('Temporary upload folder not removed:', error);
+        });
+        return removal;
       };
+      req.removeUploadStaging = removeStaging;
       req.res.once('close', removeStaging);
       // Bun's node:http does not always emit the response's 'close' when the
       // client abandons the body. The request's 'close' also fires once a
@@ -683,7 +690,7 @@ router.post('/', upload, async (req, res, next) => {
       message: 'The image could not be saved; see the server log.',
     });
   } finally {
-    if (req.file) await fs.rm(path.dirname(req.file.path), { recursive: true, force: true });
+    await req.removeUploadStaging?.();
   }
 });
 
