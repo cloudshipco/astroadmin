@@ -9,7 +9,10 @@
  * record the admin left behind (the process stopped before cleaning up, and
  * the directory has since gone) is recognised by where it pointed: a
  * `worktree` directory inside a temporary directory named with one of
- * WORKTREE_PREFIXES, under the system temporary directory.
+ * WORKTREE_PREFIXES, under a directory the admin makes them in
+ * (worktreeRoots). One whose directory is still there is another process's
+ * check in progress (the doctor CLI) unless it is over ABANDONED_AFTER_MS
+ * old: not every root is one the system sweeps.
  */
 
 import fs from 'fs';
@@ -19,17 +22,85 @@ import path from 'path';
 /** The temporary directory name prefixes the admin's worktrees live under. */
 export const WORKTREE_PREFIXES = Object.freeze(['astroadmin-check-', 'astroadmin-rebase-', 'astroadmin-view-']);
 
+/** Older than any check runs: such a worktree was left by a process that stopped. */
+const ABANDONED_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Every directory the admin's worktrees are made in, in the order the
+ * publish check tries them (checkWorktreeRoot); the others always use the
+ * first. Only the system's temporary directory is known to exist.
+ * @param {string} commonDir - the repository's git common directory
+ * @returns {string[]}
+ */
+function worktreeRoots(commonDir) {
+  // A relative XDG_CACHE_HOME is invalid and ignored, as its spec says.
+  const xdgCache = process.env.XDG_CACHE_HOME || '';
+  const userCache = path.isAbsolute(xdgCache) ? xdgCache : path.join(os.homedir(), '.cache');
+  return [
+    os.tmpdir(),
+    path.join(userCache, 'astroadmin', 'worktrees'),
+    path.join(commonDir, 'astroadmin', 'worktrees'),
+  ];
+}
+
+const topDirectory = (absolutePath) => absolutePath.split(path.sep)[1];
+
+/**
+ * Where to put the publish check's worktree: a directory with the same top
+ * directory as the checkout (both under /var, or both under /home), so the
+ * site's Astro builds packages there as it does in the checkout.
+ *
+ * The worktree's node_modules is links, and Vite names a linked module by
+ * its real path, in the live checkout. Astro looks up the compile metadata
+ * of a component's <style> and <script> through normalizeFilename, which
+ * takes an absolute path sharing no directory with the root for a
+ * root-relative one and joins it onto the root; the lookup misses and the
+ * build fails ("No cached compile metadata found", #89, #92).
+ *
+ * The git directory comes last because it is inside the checkout: a file
+ * looked for by walking up (tsconfig.json) and missing from the commit is
+ * then found, uncommitted, in the live checkout. It is the one place sure
+ * to be writable; the site's parent directory is not used, since it can be
+ * one a web server serves, and the worktree holds the site's .env files.
+ * With none of them (a git directory kept elsewhere as well), it is the
+ * temporary directory, where only a site using such a component fails.
+ * @param {string} commonDir - the repository's git common directory
+ * @param {string} realRepoTop - the checkout's real path
+ * @returns {string}
+ */
+export function checkWorktreeRoot(commonDir, realRepoTop) {
+  const roots = worktreeRoots(commonDir);
+  for (const root of roots) {
+    try {
+      // Asked before anything is made: a cache directory elsewhere is no use.
+      if (topDirectory(realpathOfNearest(root)) !== topDirectory(realRepoTop)) continue;
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+      fs.accessSync(root, fs.constants.W_OK);
+      return root;
+    } catch {
+      // not writable (a read-only home, say): the next
+    }
+  }
+  return roots[0];
+}
+
+/** The real path of `target`, or of its nearest ancestor that exists. */
+function realpathOfNearest(target) {
+  return fs.existsSync(target) ? fs.realpathSync(target) : realpathOfNearest(path.dirname(target));
+}
+
 /**
  * Make a temporary directory for a worktree of `kind` (one of
- * WORKTREE_PREFIXES without its dash) and return it with the worktree's path
- * inside it. The worktree itself is added by the caller, which knows how
+ * WORKTREE_PREFIXES without its dash) in `root` and return it with the
+ * worktree's path inside it. The worktree itself is added by the caller, which knows how
  * (checked out or not).
  * @param {'astroadmin-check'|'astroadmin-rebase'|'astroadmin-view'} kind
+ * @param {string} [root]
  * @returns {{tempDir: string, worktreeDir: string}}
  */
-export function makeWorktreeDir(kind) {
+export function makeWorktreeDir(kind, root = os.tmpdir()) {
   if (!WORKTREE_PREFIXES.includes(`${kind}-`)) throw new Error(`Unknown worktree kind ${kind}`);
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `${kind}-`));
+  const tempDir = fs.mkdtempSync(path.join(root, `${kind}-`));
   return { tempDir, worktreeDir: path.join(tempDir, 'worktree') };
 }
 
@@ -74,19 +145,21 @@ export async function removeWorktree(runGit, { tempDir, worktreeDir }, adminDir)
 }
 
 /**
- * Drop the records of the admin's own worktrees whose directories are gone
- * (left by a process that stopped before cleaning up). A record whose
- * directory still exists may be another process's check in progress (the
- * doctor CLI), and a locked record is left alone, as is anything not made by
- * the admin. Never throws.
+ * Remove what a process that stopped before cleaning up left behind: the
+ * admin's own worktree directories over ABANDONED_AFTER_MS old, then the
+ * records of its worktrees whose directories are gone. A younger directory
+ * may be another process's check in progress, and a locked record is left
+ * alone, as is anything not made by the admin. Never throws.
  * @param {(args: string[]) => Promise<string>} runGit - git in the checkout
  */
 export async function removeOwnStaleWorktrees(runGit) {
   try {
     const commonDir = (await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
+    const roots = worktreeRoots(commonDir);
+    roots.forEach(removeAbandonedDirectories);
     const recordsDir = path.join(commonDir, 'worktrees');
     if (!fs.existsSync(recordsDir)) return;
-    const tempRoots = new Set([os.tmpdir(), realpathOrSelf(os.tmpdir())]);
+    const tempRoots = new Set([...roots, ...roots.map(realpathOrSelf)]);
     for (const id of fs.readdirSync(recordsDir)) {
       const record = path.join(recordsDir, id);
       if (fs.existsSync(path.join(record, 'locked'))) continue;
@@ -108,6 +181,24 @@ export async function removeOwnStaleWorktrees(runGit) {
     }
   } catch (error) {
     console.error('Could not look for throwaway worktrees left behind:', error.message);
+  }
+}
+
+/** Remove the admin's worktree directories in `root` that no check still uses. */
+function removeAbandonedDirectories(root) {
+  if (!fs.existsSync(root)) return;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !WORKTREE_PREFIXES.some((prefix) => entry.name.startsWith(prefix))) continue;
+    const directory = path.join(root, entry.name);
+    try {
+      // Its own time: set when the worktree was made in it, and not since.
+      if (Date.now() - fs.statSync(directory).mtimeMs < ABANDONED_AFTER_MS) continue;
+      fs.rmSync(directory, { recursive: true, force: true });
+      console.log(`Removed a throwaway worktree left behind earlier (${directory})`);
+    } catch (error) {
+      // someone else's, in a shared temporary directory, or gone meanwhile
+      console.error('Could not remove a throwaway worktree left behind:', error.message);
+    }
   }
 }
 
