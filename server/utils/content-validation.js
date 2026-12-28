@@ -221,7 +221,9 @@ function parseFieldPath(candidate) {
       segments.push(match[1]);
       expectName = false;
     } else if (match[2] !== undefined) {
-      if (expectName) return null;
+      // An entry that is itself a list starts at an item: `[0].blocks[1].note`.
+      if (expectName && segments.length > 0) return null;
+      expectName = false;
       segments.push(Number(match[2]));
     } else {
       if (expectName) return null;

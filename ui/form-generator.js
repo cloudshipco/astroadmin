@@ -1684,7 +1684,10 @@ export function extractFormData(formElement, schema) {
   // A top-level list of non-objects is read as the one field it is drawn as,
   // by the same rules as any field (untouched items as stored).
   if (isInlineTopLevelList(schema)) {
-    return extractValues(formElement, topLevelListWrapper(schema)).data[TOP_LEVEL_LIST_KEY] ?? [];
+    const { data, blanks } = extractValues(formElement, topLevelListWrapper(schema));
+    const list = data[TOP_LEVEL_LIST_KEY] ?? [];
+    // Named from the list itself, as the entry is saved: `[0].blocks[1].note`.
+    return withBlanks(list, blanks.map((blank) => blank.slice(TOP_LEVEL_LIST_KEY.length)));
   }
 
   // Check for top-level array schema
@@ -1701,7 +1704,7 @@ export function extractFormData(formElement, schema) {
       return cloneValue(storedList);
     }
     try {
-      return JSON.parse(topLevelArrayInput.value || '[]');
+      return withBlanks(JSON.parse(topLevelArrayInput.value || '[]'), cardBlankPaths(topLevelArrayInput, ''));
     } catch (e) {
       console.error('Failed to parse top-level array:', e);
       return [];
@@ -1709,12 +1712,59 @@ export function extractFormData(formElement, schema) {
   }
 
   const { data, blanks } = extractValues(formElement, schema);
-  if (blanks.length > 0) blankOptionalCandidates.set(data, blanks);
-  return data;
+  return withBlanks(data, blanks);
 }
 
 /** @type {WeakMap<object, string[]>} see blankOptionalPaths */
 const blankOptionalCandidates = new WeakMap();
+
+/** A value read from a form, with its block "" recorded for blankOptionalPaths. */
+function withBlanks(value, blanks) {
+  if (blanks.length > 0) blankOptionalCandidates.set(value, blanks);
+  return value;
+}
+
+/**
+ * The blankOptionalPaths of each item of a card list, in the order of the
+ * items its JSON input holds. An item is only JSON there, so what its editor
+ * read from the DOM, as opposed to what was stored, is kept beside it (#100).
+ * @type {WeakMap<HTMLInputElement, string[][]>}
+ */
+const cardBlanks = new WeakMap();
+
+/** The items a card list's JSON input holds, each with its blankOptionalPaths. */
+function readCards(input) {
+  const blanks = cardBlanks.get(input) || [];
+  return JSON.parse(input.value || '[]').map((item, index) => withBlanks(item, blanks[index] || []));
+}
+
+/** Store a card list's items back on its input. */
+function storeCards(input, items) {
+  input.value = JSON.stringify(items);
+  cardBlanks.set(input, items.map(blankOptionalPaths));
+}
+
+/** Store a card list's items, and redraw its cards. */
+function writeCards(input, cardsContainer, items) {
+  storeCards(input, items);
+  const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
+  cardsContainer.innerHTML = items.map((item, index) => generateArrayCard(item, index, schema)).join('');
+}
+
+/** A card list's blank paths, from the entry (or item) that holds the list. */
+function cardBlankPaths(input, listPath) {
+  return (cardBlanks.get(input) || []).flatMap((blanks, index) => blanks.map((blank) => `${listPath}[${index}].${blank}`));
+}
+
+/**
+ * The paths among `paths` at or under `fromPath`, as they read once what is
+ * there sits at `toPath`.
+ */
+function pathsUnder(paths, fromPath, toPath) {
+  return paths
+    .filter((path) => path === fromPath || path.startsWith(`${fromPath}.`) || path.startsWith(`${fromPath}[`))
+    .map((path) => toPath + path.slice(fromPath.length));
+}
 
 /**
  * The paths (`blocks[1].caption`) of the "" values in a saved entry that are
@@ -1787,6 +1837,11 @@ function extractValues(container, schema) {
   const before = Object.keys(data);
   const blanks = [];
   cleanEmptyValues(data, schema, false, kept, '', { constants, blanks });
+  if (binding) blanks.push(...binding.restoredBlanks);
+  // The cards' own, recorded by their item editors, unless the list is as stored.
+  container.querySelectorAll('input[data-array-data]').forEach((input) => {
+    if (!binding || !controlUnchanged(binding, input)) blanks.push(...cardBlankPaths(input, input.name));
+  });
   return { data, removed: before.filter((key) => !(key in data)), blanks };
 }
 
@@ -1800,14 +1855,15 @@ function finalItemPaths(items, listPath) {
  * renders read by the same rule as the main form (extractValues), so the item
  * it hands back is final. An untouched field keeps its stored value, '' and
  * [] included; a field the editor emptied is dropped when the schema makes it
- * optional; a property the schema does not render is kept as it was.
+ * optional; a property the schema does not render is kept as it was. The ""
+ * it kept inside blocks are named by blankOptionalPaths, as the form's are.
  * @param {HTMLElement} container - the item editor's form
  * @param {object} item - the item it was opened with
  * @param {object} schema - the item's object schema
  * @returns {object}
  */
 export function extractItem(container, item, schema) {
-  const { data } = extractValues(container, schema);
+  const { data, blanks } = extractValues(container, schema);
   const result = { ...item, ...data };
   // A rendered field missing from what was read was left out on purpose: by
   // cleanup (an emptied optional), by the read itself (an empty number box,
@@ -1816,7 +1872,7 @@ export function extractItem(container, item, schema) {
   for (const key of renderedKeys(container)) {
     if (!(key in data)) delete result[key];
   }
-  return result;
+  return withBlanks(result, blanks);
 }
 
 /**
@@ -2097,6 +2153,10 @@ function nullableControlValue(binding, control, value) {
  *   path it was rendered from (see applyOriginalValues)
  * @property {Set<Element>} structurallyEdited - lists (and card lists' JSON
  *   inputs) whose rows were added, removed or moved since binding
+ * @property {string[]} blanks - the original's blankOptionalPaths: an item an
+ *   item editor read earlier holds "" that are still the site's zod to judge
+ * @property {string[]} restoredBlanks - those among them that the last
+ *   extraction put back, at their current paths
  * @property {?MutationObserver} observer - watches for those row changes
  */
 
@@ -2140,6 +2200,8 @@ export function bindOriginalValues(container, original) {
     containers: new Map(),
     constants: new Map(),
     structurallyEdited: new Set(),
+    blanks: blankOptionalPaths(original),
+    restoredBlanks: [],
     observer: null,
   };
   for (const control of boundControls(container)) {
@@ -2155,6 +2217,14 @@ export function bindOriginalValues(container, original) {
   }
   for (const constant of container.querySelectorAll('input[name][data-schema-const]')) {
     binding.constants.set(constant, constant.getAttribute('data-original-path') ?? constant.name);
+  }
+  // A list of cards inside this item: each card's own share of the blanks.
+  if (binding.blanks.length > 0) {
+    for (const input of container.querySelectorAll('input[data-array-data]')) {
+      const items = JSON.parse(input.value || '[]');
+      cardBlanks.set(input, items.map((_, index) => pathsUnder(binding.blanks, `${input.name}[${index}]`, '')
+        .map((path) => path.replace(/^\./, ''))));
+    }
   }
   // Rows come and go without any control changing value: a row holding only
   // a constant has no bound control, and a row added then removed leaves the
@@ -2226,6 +2296,12 @@ function applyOriginalValues(container, data) {
   const binding = boundContainers.get(container);
   if (!binding) return restored;
   recordStructuralEdits(binding);
+  binding.restoredBlanks = [];
+  const restore = (currentPath, storedPath) => {
+    putStoredValue(data, currentPath, binding.original, storedPath);
+    restored.add(currentPath);
+    binding.restoredBlanks.push(...pathsUnder(binding.blanks, storedPath, currentPath));
+  };
   const settled = [];
   const insideSettled = (element) => settled.some((outer) => outer.contains(element));
 
@@ -2238,16 +2314,14 @@ function applyOriginalValues(container, data) {
     if (!unchanged) continue;
     const currentPath = containerPath(element);
     if (currentPath === null) continue;
-    putStoredValue(data, currentPath, binding.original, bound.path);
-    restored.add(currentPath);
+    restore(currentPath, bound.path);
     settled.push(element);
   }
 
   for (const [control, bound] of binding.controls) {
     if (!container.contains(control) || insideSettled(control)) continue;
     if (!controlUnchanged(binding, control)) continue;
-    putStoredValue(data, controlPath(control), binding.original, bound.path);
-    restored.add(controlPath(control));
+    restore(controlPath(control), bound.path);
   }
 
   // A const input always carries the schema's value, so it never "changes";
@@ -2258,8 +2332,7 @@ function applyOriginalValues(container, data) {
   for (const [constant, storedPath] of binding.constants) {
     if (!container.contains(constant) || insideSettled(constant)) continue;
     if (getNestedValue(binding.original, storedPath) === undefined) continue;
-    putStoredValue(data, constant.name, binding.original, storedPath);
-    restored.add(constant.name);
+    restore(constant.name, storedPath);
   }
   return restored;
 }
@@ -2503,8 +2576,8 @@ function setNestedValue(obj, path, value) {
  * Wire up a container of generated fields.
  *
  * Everything here works wherever fields are rendered — the main editor form or
- * the array item modal — so the two can't drift apart. Anything that only makes
- * sense on the main form (blocks, references) lives outside this.
+ * the array item modal — so the two can't drift apart. Block lists are wired
+ * by setupFormHandlers, which both use.
  *
  * @param {HTMLElement} container - Form or modal root
  * @param {Function} [onChange] - Called after any field changes
@@ -2520,12 +2593,18 @@ export function setupFieldHandlers(container, onChange) {
 }
 
 /**
- * Setup event listeners for the main editor form: the shared field handlers,
- * plus the block behaviour that only the form has.
+ * Setup event listeners for a form of fields, the main editor's or an item
+ * editor's: the shared field handlers, plus the block behaviour (a card can
+ * hold a block list too, #100). Each guards itself against a second call.
  */
 export function setupFormHandlers(formElement, onBlockChange) {
   setupFieldHandlers(formElement, onBlockChange);
   setupBlockHandlers(formElement, onBlockChange);
+}
+
+/** Close every block in a container (they are rendered open). */
+export function collapseBlocks(container) {
+  container.querySelectorAll('.block-item').forEach((block) => block.classList.add('collapsed'));
 }
 
 /**
@@ -2843,7 +2922,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
     const index = parseInt(editBtn.dataset.editCard, 10);
     const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
     const hiddenInput = cardsContainer.parentElement.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
+    const items = readCards(hiddenInput);
     const item = items[index];
 
     if (!item) return;
@@ -2853,17 +2932,8 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     // Open editor directly for this specific item
     openSingleItemEditor(item, schema, (updatedItem) => {
-      // Update item in array
       items[index] = updatedItem;
-
-      // Update hidden input
-      if (hiddenInput) {
-        hiddenInput.value = JSON.stringify(items);
-      }
-
-      // Re-render cards with schema for proper title detection
-      const cardSchema = JSON.parse(cardsContainer.dataset.schema || '{}');
-      cardsContainer.innerHTML = items.map((it, i) => generateArrayCard(it, i, cardSchema)).join('');
+      writeCards(hiddenInput, cardsContainer, items);
 
       // Trigger change callback
       if (onBlockChange) onBlockChange();
@@ -2880,19 +2950,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     const index = parseInt(deleteBtn.dataset.deleteCard, 10);
     const hiddenInput = cardsContainer.parentElement.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
-
-    // Remove item
-    items.splice(index, 1);
-
-    // Update hidden input
-    if (hiddenInput) {
-      hiddenInput.value = JSON.stringify(items);
-    }
-
-    // Re-render cards with schema for proper title detection
-    const cardSchema = JSON.parse(cardsContainer.dataset.schema || '{}');
-    cardsContainer.innerHTML = items.map((item, i) => generateArrayCard(item, i, cardSchema)).join('');
+    writeCards(hiddenInput, cardsContainer, readCards(hiddenInput).filter((_, position) => position !== index));
 
     // Trigger change callback
     if (onBlockChange) onBlockChange();
@@ -2909,7 +2967,6 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
     const hiddenInput = formGroup.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
 
     // Create empty item based on schema
     const newItem = createEmptyArrayItem(schema);
@@ -2917,16 +2974,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
     // Open editor for the new item directly
     const { openSingleItemEditor } = await import('./array-editor.js');
     openSingleItemEditor(newItem, schema, (savedItem) => {
-      // Add to items array
-      items.push(savedItem);
-
-      // Update hidden input
-      if (hiddenInput) {
-        hiddenInput.value = JSON.stringify(items);
-      }
-
-      // Re-render cards with schema for proper title detection
-      cardsContainer.innerHTML = items.map((item, i) => generateArrayCard(item, i, schema)).join('');
+      writeCards(hiddenInput, cardsContainer, [...readCards(hiddenInput), savedItem]);
 
       // Trigger change callback
       if (onBlockChange) onBlockChange();
@@ -2941,11 +2989,17 @@ function setupArrayHandlers(formElement, onBlockChange) {
       // Update JSON data in hidden input
       const hiddenInput = container.parentElement?.querySelector('[data-array-data]');
       if (hiddenInput) {
-        const items = JSON.parse(hiddenInput.value || '[]');
+        const items = readCards(hiddenInput);
         const [moved] = items.splice(fromIndex, 1);
         items.splice(toIndex, 0, moved);
-        hiddenInput.value = JSON.stringify(items);
+        storeCards(hiddenInput, items);
       }
+      // The cards were moved, not redrawn: point each one's Edit and Delete
+      // at its new place, or they act on the card that used to be there.
+      container.querySelectorAll('.array-card').forEach((card, index) => {
+        card.querySelectorAll('[data-edit-card]').forEach((button) => { button.dataset.editCard = index; });
+        card.querySelectorAll('[data-delete-card]').forEach((button) => { button.dataset.deleteCard = index; });
+      });
     },
     onChange: onBlockChange
   });

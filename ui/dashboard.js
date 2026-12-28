@@ -14,6 +14,7 @@ import {
   formatBlockType,
   newEntryValues,
   reindexItems,
+  collapseBlocks,
 } from './form-generator.js';
 import { resolvePreviewTarget, previewPathToSitePath, componentPreviewPath } from './preview-routes.js';
 import {
@@ -1303,14 +1304,7 @@ function reindexReferenceItems(referenceField) {
 
 // Collapse all blocks by default
 function collapseAllBlocks() {
-  const blocks = document.querySelectorAll('.block-item');
-  blocks.forEach(block => {
-    block.classList.add('collapsed');
-    const toggleBtn = block.querySelector('.toggle-block');
-    if (toggleBtn) {
-      toggleBtn.textContent = '+';
-    }
-  });
+  collapseBlocks(document);
 }
 
 // Setup block focus - clicking a block header scrolls to it in the preview
