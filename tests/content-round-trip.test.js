@@ -144,11 +144,13 @@ try {
     assert.deepEqual(Object.keys(data), ['title', 'draft', 'publishDate', 'tags']);
   });
 
-  await check('frontmatter: a quoted date stays a string (its type is kept either way)', async () => {
-    fsSync.writeFileSync(homePath, HOME_MD.replace('publishDate: 2026-01-15', "publishDate: '2026-01-15'"));
+  await check('frontmatter: a quoted date in a z.date() stays as it is until it is changed, then is a date', async () => {
+    const quoted = HOME_MD.replace('publishDate: 2026-01-15', "publishDate: '2026-01-15'");
+    fsSync.writeFileSync(homePath, quoted);
+    await editorSave('pages', 'home', { draft: true }, ['title', 'draft', 'publishDate', 'tags']);
+    assert.equal(fsSync.readFileSync(homePath, 'utf-8'), quoted.replace('draft: false', 'draft: true'));
     await editorSave('pages', 'home', { publishDate: '2026-03-01' }, ['title', 'draft', 'publishDate', 'tags']);
-    const data = matter(fsSync.readFileSync(homePath, 'utf-8'), {}).data;
-    assert.equal(data.publishDate, '2026-03-01');
+    assert.equal(fsSync.readFileSync(homePath, 'utf-8'), HOME_MD.replace('draft: false', 'draft: true').replace('2026-01-15', '2026-03-01'));
   });
 
   await check('frontmatter: a removed key is dropped and a new key appended', async () => {
@@ -245,8 +247,8 @@ try {
     assert.equal(matter(fresh, {}).data.when.toISOString(), '2026-01-16T09:30:00.000Z', fresh);
   });
 
-  await check('schema date field: an existing quoted (string) value stays a string; a non-date field is never converted', () => {
-    const schema = { type: 'object', properties: { publishDate: DATE, code: { type: 'string' } } };
+  await check('schema date field: a quoted value stays a string where the schema takes date text; a non-date field is never converted', () => {
+    const schema = { type: 'object', properties: { publishDate: { ...DATE, 'x-accepts-date-text': true }, code: { type: 'string' } } };
     const kept = serializeMarkdown('Hi', { publishDate: '2026-03-01' }, "---\npublishDate: '2026-01-15'\n---\nHi\n", { schema });
     assert.equal(matter(kept, {}).data.publishDate, '2026-03-01');
     const other = serializeMarkdown('Hi', { code: '2026-02-01' }, null, { schema });

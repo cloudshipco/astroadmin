@@ -24,6 +24,13 @@ export const IMAGE_MARKER = 'x-astroadmin-image';
 export const DATE_MARKER = 'x-astroadmin-date';
 
 /**
+ * Beside DATE_MARKER: a real date that takes date TEXT too (z.coerce.date(), a
+ * z.preprocess() around a z.date()). Quoted text stored there is valid and
+ * stays quoted; in any other real date it is a mistake the build refuses.
+ */
+export const DATE_TEXT_MARKER = 'x-accepts-date-text';
+
+/**
  * A file() collection's top-level `id` and `slug`: the keys Astro's file()
  * loader can key an entry by (`id ?? slug`). The store writes a file() entry
  * under the identity it was opened or created with (renaming it would orphan

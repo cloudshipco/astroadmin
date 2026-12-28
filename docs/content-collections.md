@@ -211,7 +211,8 @@ In frontmatter, a date picked for a `z.date()` or `z.coerce.date()` field is
 saved as an unquoted YAML date (`publishDate: 2026-01-15`), which Astro reads
 as a `Date`, at the top level and inside a nested object, list item or block. A value that has a time of day (`2026-01-15T09:30:00Z`) keeps it
 while the day is left alone; the picker edits only the day. A quoted date
-stays a quoted string. Use `z.coerce.date()`, which accepts a quoted date,
+stays a quoted string, except in a `z.date()` field, whose build refuses one:
+there the next date picked is written unquoted. Use `z.coerce.date()`, which accepts a quoted date,
 in a JSON entry: JSON has no date type.
 
 ### Images

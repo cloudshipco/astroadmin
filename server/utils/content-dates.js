@@ -8,7 +8,7 @@
  * Nothing is guessed from a string that merely looks like a date.
  */
 
-import { DATE_MARKER } from '../../ui/schema-markers.js';
+import { DATE_MARKER, DATE_TEXT_MARKER } from '../../ui/schema-markers.js';
 
 // A YAML 1.1 timestamp as js-yaml reads it: date-only, or date and time. Seconds
 // are optional here because a datetime-local input sends none (2026-01-16T09:30).
@@ -122,6 +122,15 @@ const branchesOf = (node) => node.anyOf || node.oneOf;
 function isDateNode(node) {
   return Boolean(node) && (node[DATE_MARKER] === true
     || [...(node.anyOf || []), ...(node.oneOf || []), ...(node.allOf || [])].some(isDateNode));
+}
+
+/** Whether a node takes a Date and no text: quoted date text there is refused. */
+function refusesDateText(node) {
+  if (!node) return false;
+  if (node[DATE_MARKER] === true) return node[DATE_TEXT_MARKER] !== true;
+  if (Array.isArray(node.allOf)) return node.allOf.some(refusesDateText);
+  const branches = (branchesOf(node) || []).filter((branch) => branch?.type !== 'null');
+  return branches.length > 0 && branches.every(refusesDateText);
 }
 
 /**
@@ -248,7 +257,8 @@ function storedItemsFor(previous, next, schemas) {
  *   sent from a date input, is the stored Date itself, so it compares equal
  *   and keeps its original text;
  * - where `previous` held date text (quoted), it stays text: the site's
- *   z.coerce.date() takes it;
+ *   z.coerce.date() takes it. Only where every schema refuses text (an older
+ *   release quoted the dates it wrote) is a CHANGED value a Date;
  * - anywhere else, a string becomes a Date only if every schema that may hold
  *   it there is a date.
  *
@@ -279,6 +289,9 @@ export function datesAsStored(previous, next, schemas = []) {
     if (next === iso || (DATE_ONLY.test(next) && next === iso.slice(0, 10))) return previous;
     return dateFromText(next) ?? next;
   }
-  if (typeof previous === 'string' && dateFromText(previous)) return next;
+  if (typeof previous === 'string' && dateFromText(previous)) {
+    const repair = next !== previous && schemas.length > 0 && schemas.every(refusesDateText);
+    return repair ? dateFromText(next) ?? next : next;
+  }
   return schemas.length > 0 && schemas.every(isDateNode) ? dateFromText(next) ?? next : next;
 }

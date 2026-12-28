@@ -14,23 +14,13 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const markers = await import('../ui/schema-markers.js');
 const parser = await import('../server/utils/schema-parser.js');
 
-let passed = 0;
-const failures = [];
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failures.push(name);
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 function sourceFiles(directory) {
   return fs.readdirSync(path.join(repoRoot, directory), { recursive: true })
@@ -38,13 +28,14 @@ function sourceFiles(directory) {
     .map((name) => path.join(directory, name));
 }
 
-// A marker as a quoted literal: 'x-astroadmin-…' or "x-astroadmin-…".
-const MARKER_LITERAL = /['"]x-astroadmin-[a-z-]+['"]/g;
+// A marker as a quoted literal: one of the module's own values, or anything
+// else spelt with the prefix most of them share.
+const MARKER_LITERAL = new RegExp(`['"](?:${Object.values(markers).join('|')}|x-astroadmin-[a-z-]+)['"]`, 'g');
 
-check('control: the shared module defines the three markers', () => {
-  assert.deepEqual(Object.keys(markers).sort(), ['DATE_MARKER', 'ENTRY_ID_MARKER', 'IMAGE_MARKER']);
+check('control: the shared module defines the four markers', () => {
+  assert.deepEqual(Object.keys(markers).sort(), ['DATE_MARKER', 'DATE_TEXT_MARKER', 'ENTRY_ID_MARKER', 'IMAGE_MARKER']);
   const sharedSource = fs.readFileSync(path.join(repoRoot, 'ui/schema-markers.js'), 'utf8');
-  assert.equal(sharedSource.match(MARKER_LITERAL)?.length, 3, 'the literal pattern finds them in the shared module');
+  assert.equal(sharedSource.match(MARKER_LITERAL)?.length, 4, 'the literal pattern finds them in the shared module');
 });
 
 check('no other ui/ or server/ file spells a marker itself', () => {
@@ -67,5 +58,4 @@ check('the schema parser re-exports the shared markers', () => {
   }
 });
 
-console.log(`\n📊 ${passed} passed, ${failures.length} failed\n`);
-if (failures.length > 0) process.exitCode = 1;
+finish();
