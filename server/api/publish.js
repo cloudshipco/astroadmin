@@ -30,7 +30,7 @@ import { withCheckoutExclusive } from '../utils/checkout-lock.js';
 import { filterDriverInUse } from '../utils/filter-attributes.js';
 import { getAllowedGitPaths } from '../utils/git-paths.js';
 import { makeWorktreeDir, removeOwnStaleWorktrees, removeWorktree, worktreeAdminDir } from '../utils/throwaway-worktree.js';
-import { FETCH_PROGRAMS, GIT_PASSED_ENVIRONMENT, NO_DIFF_PROGRAMS, PUSH_PROGRAMS, SIMPLE_GIT_UNSAFE, gitEnvironment, hardenedConfig } from '../utils/git-exec.js';
+import { FETCH_PROGRAMS, GIT_PASSED_ENVIRONMENT, NO_DIFF_PROGRAMS, PUSH_PROGRAMS, SIMPLE_GIT_UNSAFE, STATUS_OPTIONS, gitEnvironment, hardenedConfig } from '../utils/git-exec.js';
 
 const router = express.Router();
 // (Helpers are exported for reuse by api/git.js — keep one definition.)
@@ -110,7 +110,9 @@ export function withGitLock(task) {
  *
  * `commit` (optional) stages and commits, returning git's commit result or
  * null when there was nothing to commit; with `onlyIfCommitted`, nothing is
- * rebased, checked or pushed after a null. The commit and the rebase run in
+ * rebased, checked or pushed after a null. `hasChanges` (optional) is asked
+ * before the remote is looked at: a false answers "nothing to commit" at
+ * once, rather than refuse a remote nothing would be pushed to (#98). The commit and the rebase run in
  * ONE exclusive checkout hold (commitInCheckout): the editor's saves are
  * unstaged edits until committed (#57), so saves wait rather than land in
  * between or while the checkout moves. The rebase itself runs in a throwaway
@@ -134,14 +136,15 @@ export function withGitLock(task) {
  * `commitResult.commit` is the commit's hash after the rebase.
  * @param {object} fullConfig
  * @param {import('simple-git').SimpleGit} git
- * @param {{commit?: () => Promise<object|null>, onlyIfCommitted?: boolean}} [options]
+ * @param {{commit?: () => Promise<object|null>, onlyIfCommitted?: boolean, hasChanges?: () => Promise<boolean>}} [options]
  * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, commitResult: object|null, pushed: boolean, pushError: string|null, check: import('../utils/astro-check.js').AstroCheckResult|null}>}
  */
-export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyIfCommitted = false } = {}) {
+export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyIfCommitted = false, hasChanges = null } = {}) {
   const outcome = { blocked: false, blockedReason: null, conflict: false, localChanges: false, commitResult: null, pushed: false, pushError: null, check: null };
   const prepared = await commitInCheckout(git, commit, {
     rebase: (commitResult) => !(onlyIfCommitted && !commitResult),
     pushes: true,
+    hasChanges,
   });
   outcome.blocked = prepared.blocked;
   outcome.blockedReason = prepared.blockedReason;
@@ -184,10 +187,11 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
  * filter, commit
  * (when `commit` is given) and, when `rebase(commitResult)` says so, rebase
  * onto the upstream. `ready` means go on to check and push. Also the commit
- * route's path when it does not push.
+ * route's path when it does not push. With
+ * `hasChanges`, a false from it ends there with no commit.
  * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, ready: boolean, commitResult: object|null, upstream: {remote: string, ref: string}|null}>}
  */
-export function commitInCheckout(git, commit, { rebase = () => false, pushes = false } = {}) {
+export function commitInCheckout(git, commit, { rebase = () => false, pushes = false, hasChanges = null } = {}) {
   return withCheckoutExclusive(async () => {
     const prepared = { blocked: false, blockedReason: null, conflict: false, localChanges: false, ready: false, commitResult: null, upstream: null };
     // First, before any git command that could look inside one: a
@@ -232,6 +236,7 @@ export function commitInCheckout(git, commit, { rebase = () => false, pushes = f
       prepared.blockedReason = 'filter';
       return prepared;
     }
+    if (hasChanges && !(await hasChanges())) return prepared;
     if (pushes && await pushesElsewhere(git)) {
       prepared.blocked = true;
       prepared.blockedReason = 'remote';
@@ -838,7 +843,7 @@ function runGitStep(fullConfig, commitMessage) {
  * folder, #84) and, with `includeDb`, the content DB, then commit exactly
  * those. The one staging sequence for Publish and the commit route.
  * @returns {Promise<{result: object|null, stagedFiles: string[]}>} result is
- *   null when nothing in those paths changed
+ *   null when nothing in those paths changed; its `summary` is commitCounts'
  */
 export async function commitConfiguredPaths(fullConfig, git, commitMessage, { includeDb = false } = {}) {
   const commitPaths = [];
@@ -869,9 +874,45 @@ export async function commitConfiguredPaths(fullConfig, git, commitMessage, { in
 
   const stagedFiles = await getStagedFilesForPaths(git, commitPaths);
   if (stagedFiles.length === 0) return { result: null, stagedFiles };
-  const result = await git.commit(commitMessage, commitPaths);
+  const committed = await git.commit(commitMessage, commitPaths);
   console.log(`✅ Committed: ${commitMessage}`);
-  return { result, stagedFiles };
+  return { result: { ...committed, summary: await commitCounts(git) }, stagedFiles };
+}
+
+/**
+ * What HEAD changed, counted by git. Not simple-git's reading of `git
+ * commit`'s output, which misses the deletions of every other commit (#102:
+ * a global regex kept between calls). `--root` counts a first commit against
+ * nothing; `-M` counts a rename as `git commit` does. Null when it could not
+ * be counted: the commit is made, and numbers are no reason to fail it.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<{changes: number, insertions: number, deletions: number}|null>}
+ */
+async function commitCounts(git) {
+  try {
+    const line = await git.raw(['diff-tree', '--root', '--no-commit-id', '--shortstat', '-M', ...NO_DIFF_PROGRAMS, 'HEAD']);
+    const count = (pattern) => Number(pattern.exec(line)?.[1] ?? 0);
+    return {
+      changes: count(/(\d+) files? changed/),
+      insertions: count(/(\d+) insertions?\(\+\)/),
+      deletions: count(/(\d+) deletions?\(-\)/),
+    };
+  } catch (error) {
+    console.error('Could not count what the commit changed:', error.message);
+    return null;
+  }
+}
+
+/**
+ * Whether the configured git paths hold anything a commit would take: an
+ * edit, a deletion or a new file that is not ignored, staged or not. New
+ * files are asked for by name: a config can leave them out of `git status`.
+ * @returns {Promise<boolean>}
+ */
+export async function hasConfiguredChanges(fullConfig, git) {
+  const gitPaths = getAllowedGitPaths(fullConfig);
+  if (gitPaths.length === 0) return false;
+  return (await git.raw(['status', '--porcelain', '--untracked-files=normal', ...STATUS_OPTIONS, '--', ...gitPaths])) !== '';
 }
 
 /**
