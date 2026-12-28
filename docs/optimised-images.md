@@ -127,7 +127,12 @@ What it renders:
   matches in any case. They are also matched literally, so a URL-encoded
   value (`/images/my%20photo.jpg` for `my photo.jpg`) does not match.
   AstroAdmin's uploads never store one.
-- An external URL, an SVG or a GIF: a plain `<img>` with the original `src`.
+- A `?query` or `#fragment` on the value (`/images/team.jpg?v=2`) is not part
+  of the file name: the file is found, and must exist, without it. The
+  optimised URLs drop it. They contain a hash of the image, so a changed photo
+  has a new URL and there is no old copy for a `?v=2` to get past.
+- An external URL, an SVG or a GIF: a plain `<img>` with the original `src`,
+  suffix included.
 - A `/images/` raster path with no file: **the build fails**, naming the
   content value, so a broken path cannot reach production. A path that
   differs only in case also fails, even on a case-insensitive disk.
@@ -338,7 +343,27 @@ site with many large uploads takes longer. Astro caches the variants in
 `node_modules/.astro`; keep that directory between builds on your host if
 it allows.
 
-Rollup also copies each original that a page renders into `/_astro/`,
-alongside `/images/`. Nothing links to that copy, so visitors never download
-it, but it adds the originals' size to the deploy a second time. Only
-originals that pages actually render are copied.
+The files in `public/images/` are published as they are, at `/images/...`,
+like everything in `public/`. On top of that, Astro copies the original of
+every image a build can import into `/_astro/`, and `CmsImage` can import the
+whole folder. Nothing links to those copies, but they double the size of the
+image library in the deploy, and like any original they carry the camera's
+metadata (which can include where a photo was taken). The `astroadmin()`
+integration keeps them out:
+
+```js
+// astro.config.mjs
+import { defineConfig } from 'astro/config';
+import astroadmin from 'astroadmin/integration';
+
+export default defineConfig({ integrations: [astroadmin()] });
+```
+
+`/_astro/` then holds the optimised files only, plus the original of any image
+a page imports itself. The optimised files are the same, byte for byte, with or
+without it; their names differ, so the first build after adding it (or after
+updating from a version that did not do this) encodes every image again.
+
+`CmsImage` works without the integration, and the copies then stay. They also
+stay on a site with an adapter, where pages rendered on demand may read them,
+and with Astro's `experimental.incrementalBuild`.

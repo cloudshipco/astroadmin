@@ -4,6 +4,8 @@
  * Provides:
  * 1. Component preview route for non-page collections (testimonials, team, etc.)
  * 2. Block focus script for scrolling to blocks when clicked in admin panel
+ * 3. In a build: the originals of public/images/ that CmsImage and CmsVideo
+ *    look up stay out of the output (library-images-plugin.js)
  *
  * Usage:
  *   import astroadmin from 'astroadmin/integration';
@@ -16,6 +18,7 @@
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import path from 'path';
+import { libraryImagesPlugin } from './library-images-plugin.js';
 
 /**
  * Whether this `astro dev` is the preview AstroAdmin runs for its editor.
@@ -217,11 +220,16 @@ export const adminPreviewScript = `
  */
 export default function astroadminIntegration(options = {}) {
   const { enabled = true, devToolbar = false } = options;
+  let resolved; // what astro:config:done says, for the build's Vite plugin
 
   return {
     name: 'astroadmin',
     hooks: {
       'astro:config:setup': ({ config, updateConfig, injectRoute, injectScript, command, logger }) => {
+        if (command === 'build' && enabled) {
+          updateConfig({ vite: { plugins: [libraryImagesPlugin(() => resolved)] } });
+        }
+
         // Only inject in dev mode
         if (command !== 'dev') {
           return;
@@ -256,6 +264,9 @@ export default function astroadminIntegration(options = {}) {
           pattern: '/component-preview/[block]/[...slug]',
           entrypoint: previewRoutePath,
         });
+      },
+      'astro:config:done': ({ config, buildOutput }) => {
+        resolved = { config, buildOutput };
       },
     },
   };
