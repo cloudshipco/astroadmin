@@ -29,22 +29,26 @@ export function createChecker() {
   let failed = 0;
   let pending = 0;
   let finished = false;
+  // Kept from now: a test may later replace console's methods to read what
+  // the server logs, and a check's line must neither vanish nor be read as one.
+  const log = console.log.bind(console);
+  const logError = console.error.bind(console);
 
   process.on('exit', (code) => {
     if (finished) return;
-    console.error(`❌ The file ended without finish(): ${passed} passed, ${failed} failed so far.`);
+    logError(`❌ The file ended without finish(): ${passed} passed, ${failed} failed so far.`);
     if (code === 0) process.exitCode = 1;
   });
 
   function pass(name) {
     passed++;
-    console.log(`✅ ${name}`);
+    log(`✅ ${name}`);
   }
 
   function fail(name, error) {
     failed++;
     process.exitCode = 1;
-    console.error(`❌ ${name}\n   ${error?.stack || error?.message || error}`);
+    logError(`❌ ${name}\n   ${error?.stack || error?.message || error}`);
   }
 
   function check(name, run) {
@@ -67,7 +71,7 @@ export function createChecker() {
     finished = true;
     if (pending > 0) fail(`${pending} check(s) were not awaited`, 'finish() ran while they were still running');
     else if (passed + failed === 0) fail('no check ran', 'finish() ran and nothing had been checked');
-    console.log(`\n${passed} passed, ${failed} failed.`);
+    log(`\n${passed} passed, ${failed} failed.`);
     return { passed, failed };
   }
 

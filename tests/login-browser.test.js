@@ -15,6 +15,7 @@ import os from 'os';
 import path from 'path';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-login-browser-')));
@@ -40,17 +41,7 @@ export const collections = {
 `);
 writeProjectFile('src/content/pages/home.md', '---\ntitle: Home\n---\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -119,6 +110,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

@@ -15,6 +15,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 /** A real JSON Response: the dashboard reads bodies through readJson (ui/api-response.js). */
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -34,18 +35,7 @@ globalThis.fetch = async () => jsonResponse({ success: true, images: [{ url: '/i
 
 const { generateForm, extractFormData, setupFormHandlers, bindOriginalValues } = await import('../ui/form-generator.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const click = (element) => element.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
@@ -172,6 +162,4 @@ await check('a NEWLY added image is still cleaned: its empty alt is left out, no
   assert.deepEqual(gallery[1], { src: '/images/a.png' }, `the new image's empty alt is cleaned (${JSON.stringify(gallery[1])})`);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exit(1);
+finish();

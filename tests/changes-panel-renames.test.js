@@ -19,6 +19,7 @@
 
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const jsonResponse = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
@@ -46,17 +47,7 @@ globalThis.fetch = async (url, options = {}) => {
   throw new Error(`unstubbed fetch ${url}`);
 };
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 const { toggleChangesPanel, getChangesCount } = await import('../ui/changes-panel.js');
@@ -167,5 +158,4 @@ await check('hostile names in a rename are text, in the row and its title', asyn
     '.../pages/a"><img src=x onerror=alert(1)>.md → .../pages/<b>bold&amp;.md');
 });
 
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
-process.exit(process.exitCode || 0);
+finish();

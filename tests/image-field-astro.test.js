@@ -26,6 +26,7 @@ import path from 'path';
 import zlib from 'zlib';
 import { spawnSync } from 'child_process';
 import { linkNodeModules, sharedAstroStore } from './link-node-modules.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-image-field-')));
@@ -98,17 +99,7 @@ writeProjectFile('src/data/people.json', JSON.stringify([{ id: 'ada', photo: './
 writeProjectFile('public/images/public-photo.png', png(255, 0, 0));
 writeProjectFile('src/assets/images/source-photo.png', png(0, 255, 0));
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -252,6 +243,4 @@ await check('the library lists image() files as source "assets" at /assets/image
 
 server.close();
 fs.rmSync(projectRoot, { recursive: true, force: true });
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(process.exitCode || 0);
+finish();

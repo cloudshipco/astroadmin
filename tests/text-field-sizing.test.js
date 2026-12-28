@@ -21,6 +21,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -36,18 +37,7 @@ globalThis.MutationObserver = window.MutationObserver;
 const { generateForm, extractFormData, setupFormHandlers, bindOriginalValues } = await import('../ui/form-generator.js');
 const { autoGrowTextarea } = await import('../ui/field-widgets.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 // The same serializer the schema parser uses for a zod 4 site.
 const toSchema = (zodSchema) => z.toJSONSchema(zodSchema, { reused: 'inline', unrepresentable: 'any', io: 'input' });
@@ -203,5 +193,4 @@ await check('a stored value with a line break stays a textarea despite multiline
   assert.equal(extractFormData(form, schema).attribution, 'Photo: A. Person\nCourtesy of the archive');
 });
 
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.`);
-if (failed > 0) process.exit(1);
+finish();

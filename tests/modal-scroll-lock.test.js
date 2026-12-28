@@ -17,6 +17,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -36,20 +37,15 @@ globalThis.fetch = async () => jsonResponse({ success: true, images: [{ url: '/i
 const { generateForm, setupFormHandlers, bindOriginalValues } = await import('../ui/form-generator.js');
 const { openSingleItemEditor } = await import('../ui/array-editor.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
+const checker = createChecker();
+// Each check starts with the page unlocked, whether or not the last passed.
+const check = (name, run) => checker.check(name, async () => {
   try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
+    await run();
   } finally {
     document.body.style.overflow = '';
   }
-}
+});
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const click = (element) => element.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
@@ -171,6 +167,4 @@ await check('a modal removed without removeModal does not hold the lock for ever
   assert.equal(locked(), false, 'a stale entry kept the page locked');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exit(1);
+checker.finish();

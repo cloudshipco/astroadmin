@@ -26,24 +26,14 @@ import {
   toProjectRelative,
   showObjectSpec,
 } from '../server/api/git.js';
+import { createChecker } from './helpers/check.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-gitsubdir-'));
 const repoRoot = tmpRoot;                     // git repo root
 const projectRoot = path.join(tmpRoot, 'site'); // astroadmin projectRoot (subdir)
 const allowedGitPaths = ['src/content', 'src/styles', 'public/images'];
 
-let passed = 0;
-class CheckFailed extends Error {}
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    throw new CheckFailed(name);
-  }
-}
+const { check, finish } = createChecker();
 
 function write(rel, content) {
   const abs = path.join(repoRoot, rel);
@@ -157,11 +147,7 @@ try {
     assert.ok(isWithinAllowedGitPaths('src/content/x.md', allowedGitPaths));
     assert.ok(!isWithinAllowedGitPaths('src/contentX/x.md', allowedGitPaths)); // prefix, not dir
   });
-
-  console.log(`\n${passed} checks passed`);
-} catch (error) {
-  if (!(error instanceof CheckFailed)) console.error(error);
-  process.exitCode = 1;
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

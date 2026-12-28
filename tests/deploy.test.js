@@ -20,19 +20,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { deploy, validateDeployConfig } from '../server/utils/deploy.js';
+import { createChecker } from './helpers/check.js';
 
 const originalStderrWrite = process.stderr.write.bind(process.stderr);
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 console.log('\n🧪 Deploy adapter registry\n' + '='.repeat(40));
 
@@ -365,7 +356,4 @@ await check('validate: a port that is not a whole number is refused', () => {
 });
 
 fs.rmSync(guardRoot, { recursive: true, force: true });
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(process.exitCode || 0);
+finish();

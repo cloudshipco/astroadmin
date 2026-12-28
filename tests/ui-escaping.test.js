@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Window } from 'happy-dom';
 import { readJson } from '../ui/api-response.js';
+import { createChecker } from './helpers/check.js';
 
 /** A real JSON Response: the dashboard reads bodies through readJson (ui/api-response.js). */
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -43,18 +44,7 @@ globalThis.fetch = async (url) => {
   return jsonResponse(routes.get(key));
 };
 
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
-  try {
-    await fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.message}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 
 /** No element was injected: the only <img> elements are the ones we expect. */
 function assertNoInjectedImg(root, label, allowedSrcs = []) {
@@ -226,6 +216,4 @@ await check('dashboard: no error message or markdown body is interpolated unesca
   assert.deepEqual(offenders, [], `unescaped: ${offenders.join(', ')}`);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} passed, ${failures.length} failed\n`);
-if (failures.length > 0) process.exit(1);
+finish();

@@ -26,6 +26,7 @@ import { Window } from 'happy-dom';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -41,18 +42,7 @@ globalThis.confirm = () => true;
 
 const { generateForm, extractFormData, setupFormHandlers, bindOriginalValues, reindexItems } = await import('../ui/form-generator.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const toSchema = (zodSchema) => z.toJSONSchema(zodSchema, { reused: 'inline', unrepresentable: 'any', io: 'input' });
 
@@ -202,5 +192,4 @@ await check('the dashboard reindexes a reference list through reindexItems', () 
   assert.ok(/reindexItems\(/.test(body), body);
 });
 
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.`);
-if (failed > 0) process.exit(1);
+finish();

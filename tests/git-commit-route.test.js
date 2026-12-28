@@ -24,6 +24,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const astroadminRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-git-commit-route-')));
@@ -93,18 +94,7 @@ const commit = () => post('/api/git/commit', { message: 'Content commit' });
 const publish = () => post('/api/publish', { message: 'Content update' });
 const head = () => git(projectRoot, 'rev-parse', 'HEAD');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 /** Send, expect a commit was made, and return its counts. */
 async function summaryOf(send) {
   const { status, body } = await send();
@@ -197,6 +187,4 @@ try {
   server.close();
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
-
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+finish();

@@ -28,6 +28,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-sync-')));
@@ -35,6 +36,10 @@ const remoteDir = path.join(tempRoot, 'remote.git');
 const projectRoot = path.join(tempRoot, 'site');
 const developerClone = path.join(tempRoot, 'developer');
 
+// Its own temporary folder: the upload checks count the server's staging
+// folders there, and another test running beside this one makes them too.
+process.env.TMPDIR = path.join(tempRoot, 'tmp');
+fs.mkdirSync(process.env.TMPDIR);
 process.env.ASTROADMIN_PROJECT_ROOT = projectRoot;
 process.env.GIT_ENABLED = 'true';
 process.env.GIT_AUTO_PUSH = 'true';
@@ -244,18 +249,15 @@ async function stillPending(promise, ms = 400) {
   return (await Promise.race([promise.then(() => null, () => null), new Promise((resolve) => setTimeout(() => resolve(pending), ms))])) === pending;
 }
 
-let passed = 0;
-class CheckFailed extends Error {}
-async function check(name, fn) {
+const checker = createChecker();
+// Each check starts from the remote's state, whether or not the last passed.
+const check = (name, run) => checker.check(name, async () => {
   try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    throw new CheckFailed(name);
+    await run();
+  } finally {
+    resetSite();
   }
-}
+});
 
 try {
   console.log('\n🧪 Publishing onto a remote that moved on\n' + '='.repeat(40));
@@ -591,12 +593,8 @@ try {
       resetSite();
     }
   });
-
-  console.log(`\n📊 ${passed} checks passed.`);
-} catch (error) {
-  if (!(error instanceof CheckFailed)) console.error(error);
-  process.exitCode = 1;
 } finally {
   server.close();
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
+checker.finish();

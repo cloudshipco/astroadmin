@@ -9,21 +9,11 @@
  */
 
 import assert from 'assert';
+import { createChecker } from './helpers/check.js';
 
 const { conflictBody, localChangesBody, pushFailureBody } = await import('../server/api/publish.js');
 
-let passed = 0;
-let failed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const commitResult = { commit: 'abc1234', summary: { changes: 1, insertions: 1, deletions: 0 } };
 for (const [name, body] of [['conflictBody', conflictBody], ['localChangesBody', localChangesBody], ['pushFailureBody', pushFailureBody]]) {
@@ -41,6 +31,4 @@ for (const [name, body] of [['conflictBody', conflictBody], ['localChangesBody',
     assert.doesNotMatch(sent.message, /committed/);
   });
 }
-
-console.log(`\n📊 ${passed} passed, ${failed} failed.`);
-process.exitCode = failed > 0 ? 1 : 0;
+finish();

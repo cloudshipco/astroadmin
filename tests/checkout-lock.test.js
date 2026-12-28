@@ -7,6 +7,7 @@
 
 import assert from 'assert';
 import { withCheckoutWrite, withCheckoutExclusive } from '../server/utils/checkout-lock.js';
+import { createChecker } from './helpers/check.js';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 function gate() {
@@ -15,21 +16,19 @@ function gate() {
   return { opened, open };
 }
 
-let passed = 0;
+const checker = createChecker();
 // A lock bug usually shows as a deadlock: fail it by deadline, not by hanging.
-async function check(name, fn) {
+const check = (name, run) => checker.check(name, async () => {
   let timer;
   const deadline = new Promise((resolve, reject) => {
     timer = setTimeout(() => reject(new Error(`${name}: still waiting after 3 s (deadlock)`)), 3000);
   });
   try {
-    await Promise.race([fn(), deadline]);
+    await Promise.race([run(), deadline]);
   } finally {
     clearTimeout(timer);
   }
-  passed++;
-  console.log(`✅ ${name}`);
-}
+});
 
 await check('writes run at the same time', async () => {
   const events = [];
@@ -119,4 +118,4 @@ await check('a continuation scheduled inside a write, running after it, takes a 
   await exclusive;
 });
 
-console.log(`\n📊 ${passed} checks passed.`);
+checker.finish();

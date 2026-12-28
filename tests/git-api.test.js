@@ -3,7 +3,9 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
+const { check, finish } = createChecker();
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-git-api-'));
 
 function git(args) {
@@ -44,26 +46,27 @@ try {
   const { getConfig } = await import('../server/config.js');
   const { commitConfiguredGitPaths } = await import('../server/api/git.js');
   const fullConfig = await getConfig();
-  const { result } = await commitConfiguredGitPaths(fullConfig, 'Commit configured paths');
-
-  assert.ok(result, 'commit succeeds');
-
-  const committedFiles = git([
-    'diff-tree',
-    '--no-commit-id',
-    '--name-only',
-    '-r',
-    'HEAD',
-  ]).split(/\r?\n/).filter(Boolean);
-  assert.deepEqual(committedFiles, ['src/styles/site.css'], 'only configured git path was committed');
-
-  const status = git(['status', '--short']);
-  assert.match(status, /^M  src\/content\/page\.md$/m, 'pre-staged content change remains staged');
 
   console.log('\n🧪 Git API\n' + '='.repeat(40));
-  console.log('✅ commits only configured git paths');
-  console.log('='.repeat(40));
-  console.log('\n📊 1 checks passed.\n');
+
+  await check('commits only configured git paths', async () => {
+    const { result } = await commitConfiguredGitPaths(fullConfig, 'Commit configured paths');
+
+    assert.ok(result, 'commit succeeds');
+
+    const committedFiles = git([
+      'diff-tree',
+      '--no-commit-id',
+      '--name-only',
+      '-r',
+      'HEAD',
+    ]).split(/\r?\n/).filter(Boolean);
+    assert.deepEqual(committedFiles, ['src/styles/site.css'], 'only configured git path was committed');
+
+    const status = git(['status', '--short']);
+    assert.match(status, /^M  src\/content\/page\.md$/m, 'pre-staged content change remains staged');
+  });
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

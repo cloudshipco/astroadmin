@@ -21,6 +21,7 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-routes-'));
 process.env.ASTROADMIN_PROJECT_ROOT = tmpRoot;
@@ -54,17 +55,7 @@ writeFile('src/pages/team.astro', '---\n---\n');
 // A dynamic page whose collection is not declared yet (added mid-test).
 writeFile('src/pages/docs/[slug].astro', '---\n---\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 try {
   console.log('\n🧪 Auto-detected preview routes\n' + '='.repeat(40));
@@ -160,9 +151,7 @@ try {
       clearSchemaCache();
     }
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

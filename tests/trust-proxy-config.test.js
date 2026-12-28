@@ -19,6 +19,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const selfPath = path.join(import.meta.dir, 'trust-proxy-config.test.js');
@@ -67,17 +68,7 @@ export const collections = { pages: defineCollection({ loader: glob({ pattern: '
   process.exit(0);
 }
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 /** Start a server with this config (and TRUST_PROXY) in its own process. */
 function serverWith(configValue, envValue) {
@@ -141,6 +132,4 @@ await check('TRUST_PROXY in the environment wins over the config (control)', () 
   assert.equal(result.loopback, false);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(process.exitCode || 0);
+finish();

@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const fixture = path.join(import.meta.dir, 'fixtures/derived-blocks-site');
@@ -37,18 +38,7 @@ Object.assign(globalThis, {
 globalThis.confirm = () => true;
 window.confirm = () => true;
 
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
-  try {
-    await fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 
 try {
   fs.cpSync(fixture, projectRoot, { recursive: true });
@@ -141,6 +131,4 @@ try {
 } finally {
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log(`\n📊 ${passed} passed, ${failures.length} failed.`);
-if (failures.length > 0) process.exitCode = 1;
+finish();

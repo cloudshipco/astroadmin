@@ -35,6 +35,7 @@ import os from 'os';
 import path from 'path';
 import http from 'http';
 import { spawn, spawnSync } from 'child_process';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-dev-toolbar-')));
@@ -46,17 +47,7 @@ const TOOLBAR_MARKER = 'dev-toolbar/entrypoint.js';
 /** What a dev page carries when the integration's injected script is there. */
 const INTEGRATION_MARKER = 'astro:scripts/page.js';
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed += 1;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' } });
@@ -253,9 +244,6 @@ try {
     const env = { ASTROADMIN_PROJECT_ROOT: siteDir, AA_TEST_ALLOWED_HOSTS: 'true' };
     assert.deepStrictEqual(await hostStatuses(4749, env, [PREVIEW_HOST, 'any.example.org']), { [PREVIEW_HOST]: 200, 'any.example.org': 200 });
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   // --ignore-lock keeps each astro in the foreground as our child; stop any
   // that detached anyway (the site's own lock names it).
@@ -264,3 +252,4 @@ try {
   }
   fs.rmSync(workDir, { recursive: true, force: true });
 }
+finish();
