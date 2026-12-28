@@ -37,6 +37,7 @@ import { liveSiteHref } from './live-url.js';
 import { showEntryProblems, renderPublishProblems, localeToOpen, goToField } from './content-problems.js';
 import { readJson, failureText, ApiResponseError } from './api-response.js';
 import { loadAdminConfig } from './admin-config.js';
+import { collectionLabel, singularCollectionLabel } from './collection-label.js';
 
 // Reference fields can appear anywhere a field can — including inside the array item
 // modal — so hand their wiring to the shared field layer rather than binding it to
@@ -188,13 +189,12 @@ function populatePageSelector(collections, i18nInfo = null, staticPages = []) {
   sortedCollections.forEach(collection => {
     // Create optgroup for each collection
     const optgroup = document.createElement('optgroup');
-    const collectionLabel = collection.name.charAt(0).toUpperCase() + collection.name.slice(1);
-    optgroup.label = collectionLabel;
+    optgroup.label = collectionLabel(collection.name);
 
     // Add "+ New" option at top of each collection
     const newOption = document.createElement('option');
     newOption.value = `new:${collection.name}`;
-    newOption.textContent = `+ New ${singularize(collectionLabel)}...`;
+    newOption.textContent = `+ New ${singularCollectionLabel(collection.name)}...`;
     newOption.className = 'new-item-option';
     optgroup.appendChild(newOption);
 
@@ -251,13 +251,6 @@ function updateEntryTitleCache(collection, slug, data) {
 function humaniseSlug(slug) {
   const s = String(slug).replace(/[-_]+/g, ' ').trim();
   return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
-// Simple singularize function
-function singularize(word) {
-  if (word.endsWith('ies')) return word.slice(0, -3) + 'y';
-  if (word.endsWith('s')) return word.slice(0, -1);
-  return word;
 }
 
 // ============================================
@@ -463,7 +456,7 @@ function openNewItemModal(collectionName) {
   const hintEl = document.getElementById('newItemSlugHint');
 
   // Set collection name in modal title
-  collectionNameSpan.textContent = singularize(collectionName.charAt(0).toUpperCase() + collectionName.slice(1));
+  collectionNameSpan.textContent = singularCollectionLabel(collectionName);
 
   // Reset form
   slugInput.value = '';
@@ -832,7 +825,7 @@ function renderVirtualPagePanel(page) {
   if (page.collections && page.collections.length > 0) {
     const collectionLinks = page.collections.map(collectionName => {
       const collection = allCollections.find(c => c.name === collectionName);
-      const label = collectionName.charAt(0).toUpperCase() + collectionName.slice(1);
+      const label = collectionLabel(collectionName);
       const entryCount = collection?.entries?.length || 0;
 
       return `
