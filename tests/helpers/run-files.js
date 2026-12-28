@@ -1,0 +1,157 @@
+/**
+ * Runs test files several at a time, each as its own `bun <file>` process
+ * (never `bun test`, which sets NODE_ENV=test for every spawned astro build;
+ * see CLAUDE.md). tests/run-unit.js holds the lists; this only runs them.
+ *
+ * Each file gets
+ *   - a TMPDIR of its own, removed when it passes, so a test that looks at
+ *     what is left in the temporary directory never sees another's files;
+ *   - its own process group, so a timeout ends that file and what it started,
+ *     and nothing else (a descendant that made its own group is not reached);
+ *   - its output in a file, not a pipe: a process it leaves behind cannot hold
+ *     the run open.
+ *
+ * Not a test file: run-unit does not run it.
+ */
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/** Half the cores, at least 1 and at most 4: other work shares the machine. */
+export function defaultJobs(cores = os.availableParallelism()) {
+  return Math.max(1, Math.min(4, Math.floor(cores / 2)));
+}
+
+/** A whole number above 0 from an option or environment value; throws otherwise. */
+export function positiveInteger(value, name) {
+  if (!/^[1-9]\d*$/.test(String(value))) throw new Error(`${name} must be a whole number above 0, not "${value}"`);
+  return Number(value);
+}
+
+/**
+ * What is wrong with the lists: a test file in none or in two of them, or a
+ * listed name with no file. Empty when every file is accounted for once.
+ * @param {Record<string, string[]>} lists - test names by list name
+ * @param {string[]} fileNames - the entries of the tests directory
+ * @returns {string[]}
+ */
+export function listProblems(lists, fileNames) {
+  const listsByName = new Map();
+  for (const [listName, names] of Object.entries(lists)) {
+    for (const name of names) listsByName.set(name, [...(listsByName.get(name) ?? []), listName]);
+  }
+  const present = new Set(fileNames.filter((name) => name.endsWith('.test.js')).map((name) => name.slice(0, -'.test.js'.length)));
+  return [
+    ...[...present].filter((name) => !listsByName.has(name)).map((name) => `${name}.test.js is in no list in tests/run-unit.js`),
+    ...[...listsByName].filter(([name]) => !present.has(name)).map(([name, inLists]) => `${name} is in ${inLists[0]}, but tests/${name}.test.js does not exist`),
+    ...[...listsByName].filter(([, inLists]) => inLists.length > 1).map(([name, inLists]) => `${name} is listed more than once (${inLists.join(', ')})`),
+  ].sort();
+}
+
+function lastLines(file, count) {
+  return fs.readFileSync(file, 'utf8').trimEnd().split('\n').slice(-count).join('\n');
+}
+
+/**
+ * Run every file, print one line each and the output of those that failed,
+ * then a summary.
+ * @param {object} options
+ * @param {string} options.directory - where `<name>.test.js` files are
+ * @param {string[]} options.names - in starting order
+ * @param {string[]} [options.serial] - names (of `names`) to run one at a time, with nothing else running, after the rest
+ * @param {number} options.jobs
+ * @param {number} options.timeoutMs - per file
+ * @returns {Promise<{passed: string[], failed: string[]}>} every name is in exactly one of them
+ */
+export async function runFiles({ directory, names, serial = [], jobs, timeoutMs }) {
+  // Short: some tools put sockets in TMPDIR, and a socket path has a limit.
+  const runDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'aat-'));
+  const running = new Map();
+  const results = new Map();
+  let stopped = false;
+  const started = Date.now();
+
+  function killGroup(child) {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // It has already exited.
+    }
+  }
+
+  function runOne(name) {
+    return new Promise((resolve) => {
+      const temporary = path.join(runDirectory, String(names.indexOf(name)));
+      const logFile = `${temporary}.log`;
+      fs.mkdirSync(temporary);
+      const log = fs.openSync(logFile, 'w');
+      const fileStarted = Date.now();
+      let timedOut = false;
+      let timer = null;
+      const settle = (reason) => {
+        if (results.has(name)) return;
+        clearTimeout(timer);
+        running.delete(name);
+        const seconds = ((Date.now() - fileStarted) / 1000).toFixed(1);
+        results.set(name, { reason, logFile });
+        console.log(`${reason === null ? 'ok  ' : 'FAIL'} ${name} (${seconds}s)${reason === null ? '' : `: ${reason}`}`);
+        if (reason === null) fs.rmSync(temporary, { recursive: true, force: true });
+        resolve();
+      };
+      const child = spawn(process.execPath, [path.join(directory, `${name}.test.js`)], {
+        detached: true,
+        stdio: ['ignore', log, log],
+        env: { ...process.env, TMPDIR: temporary },
+      });
+      fs.closeSync(log);
+      running.set(name, child);
+      child.once('error', (error) => settle(`could not start (${error.code || error.message})`));
+      child.once('exit', (code, signal) => {
+        if (timedOut) settle(`timed out after ${timeoutMs / 1000}s`);
+        else if (code !== 0) settle(signal ? `ended by ${signal}` : `exit code ${code}`);
+        else settle(null);
+      });
+      timer = setTimeout(() => {
+        timedOut = true;
+        killGroup(child);
+      }, timeoutMs);
+    });
+  }
+
+  async function runQueue(queue, workers) {
+    const waiting = [...queue];
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (waiting.length > 0 && !stopped) await runOne(waiting.shift());
+    }));
+  }
+
+  // The children are in groups of their own, so Ctrl-C does not reach them.
+  const stop = (signal) => {
+    stopped = true;
+    for (const child of running.values()) killGroup(child);
+    fs.rmSync(runDirectory, { recursive: true, force: true });
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+
+  const alone = new Set(serial);
+  await runQueue(names.filter((name) => !alone.has(name)), jobs);
+  await runQueue(names.filter((name) => alone.has(name)), 1);
+  process.off('SIGINT', stop);
+  process.off('SIGTERM', stop);
+
+  const passed = names.filter((name) => results.get(name)?.reason === null);
+  const failed = names.filter((name) => results.get(name)?.reason !== null);
+  for (const name of failed) {
+    const result = results.get(name);
+    console.log(`\n--- ${name}: ${result?.reason ?? 'did not run'} ---`);
+    if (result) console.log(lastLines(result.logFile, 60));
+  }
+  const seconds = ((Date.now() - started) / 1000).toFixed(0);
+  console.log(`\n${passed.length} of ${names.length} files passed, ${failed.length} failed, in ${seconds}s (${jobs} at a time).`);
+  if (failed.length > 0) console.log(`Failed: ${failed.join(', ')}\nFull output and temporary files: ${runDirectory}`);
+  else fs.rmSync(runDirectory, { recursive: true, force: true });
+  return { passed, failed };
+}
