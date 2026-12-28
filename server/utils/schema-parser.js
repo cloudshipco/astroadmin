@@ -165,13 +165,14 @@ export async function parseAstroSchemas(projectRoot) {
           setup(build) {
             // A bare 'zod' is left to resolve from the file importing it, as
             // the site's build resolves it: the site's own (hoisted above the
-            // site or not), and Astro's for astro/zod.
+            // site or not), and Astro's for astro/zod. A site with neither
+            // installed yet still parses, with AstroAdmin's.
             const resolveZod = async (...specifiers) => {
               for (const specifier of specifiers) {
                 const found = await build.resolve(specifier, { resolveDir: projectRoot, kind: 'import-statement' });
                 if (found.errors.length === 0) return { path: found.path };
               }
-              return { errors: [{ text: 'zod is not installed: neither astro/zod nor zod could be resolved' }] };
+              return build.resolve('zod', { resolveDir: path.dirname(STAND_INS_PATH), kind: 'import-statement' });
             };
             build.onResolve({ filter: /^virtual:astro-zod$/ }, () => resolveZod('astro/zod', 'zod'));
             build.onResolve({ filter: /^virtual:site-zod$/ }, () => resolveZod('zod', 'astro/zod'));

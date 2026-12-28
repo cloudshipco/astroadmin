@@ -151,6 +151,14 @@ export const collections = {
     await checkStandIns(schemas.posts);
   });
 
+  await check('a site with neither astro nor zod installed is parsed with AstroAdmin\'s', async () => {
+    const site = writeConfig(path.join(tmpRoot, 'nothing-installed'), `import { defineCollection, z } from 'astro:content';
+export const collections = { notes: defineCollection({ schema: z.object({ title: z.string() }) }) };
+`);
+    const schemas = await parseAstroSchemas(site);
+    assert.deepEqual(schemas.notes?.schema?.required, ['title'], JSON.stringify(schemas.notes));
+  });
+
   await check('two copies of zod 4: labels and stand-ins survive a field of one in a schema of the other', async () => {
     const root = path.join(tmpRoot, 'two-fours');
     linkAstro(path.join(root, 'node_modules'));
