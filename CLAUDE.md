@@ -165,7 +165,8 @@ builds, an install or a long browser run (before a release), and `npm run test:d
 SQLite store's. Every `tests/*.test.js` must be in one of the lists in `run-unit.js`, or the run
 fails; one with fixed ports or tight timings goes in `SERIAL_REASONS`. Every test uses
 `tests/helpers/check.js` (`createChecker`, `finish()` last), so a red file cannot end on a green
-line (#94). CI (`.github/workflows/test.yml`, #49) runs the fast list on Bun 1.4.5: on 1.3.4 a
+line (#94). Create it before replacing any console method, let a setup error propagate, and set
+your own `TMPDIR` in a test that inspects `os.tmpdir()`: files run in parallel. CI (`.github/workflows/test.yml`, #49) runs the fast list on Bun 1.4.5: on 1.3.4 a
 large upload to any express server can stall for good. Most run server-less and need env vars:
 
 - **Run them as `bun tests/<file>.js`, never `bun test <file>`.** `bun test`
