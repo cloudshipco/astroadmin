@@ -21,7 +21,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { getConfig } from '../config.js';
-import { dateFieldsFromSchema, orderLike, parseFrontmatter, removeJsonMember, serializeJson, serializeMarkdown, setJsonMember } from './content-format.js';
+import { orderLike, parseFrontmatter, removeJsonMember, serializeJson, serializeMarkdown, setJsonMember } from './content-format.js';
 import { fileEntryId, fileLoaderItems, isEntryKey, isKeyedCollection } from './file-loader-items.js';
 import { loadSchemas } from './collections.js';
 import {
@@ -390,7 +390,7 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
       content = serializeJson(orderLike(original, data), originalText);
     } else {
       const bodyText = keepStoredBody ? (originalText === null ? '' : parseFrontmatter(originalText).content) : body || '';
-      content = serializeMarkdown(bodyText, data, originalText, { dateFields: dateFieldsFromSchema(info.jsonSchema) });
+      content = serializeMarkdown(bodyText, data, originalText, { schema: info.jsonSchema });
     }
     await atomicWriteFile(filePath, content);
     recordWrittenSave(filePath, saveOrder);

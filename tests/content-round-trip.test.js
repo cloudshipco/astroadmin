@@ -217,17 +217,17 @@ try {
     assert.ok(matter(written, {}).data.publishDate instanceof Date, 'publishDate reads back as a Date');
   });
 
-  // Fields the collection's schema says are dates (format date / date-time in
-  // the parsed JSON schema). The schema parser decides that; here the
-  // serialiser is handed the set, as content-files.js does.
-  const { serializeMarkdown, dateFieldsFromSchema } = await import('../server/utils/content-format.js');
+  // Fields the collection's parsed JSON schema marks as dates: the serialiser
+  // is handed the schema, as content-files.js does.
+  const DATE = { type: 'string', format: 'date', 'x-astroadmin-date': true };
+  const { serializeMarkdown } = await import('../server/utils/content-format.js');
 
   await check('schema date field: a NEW YYYY-MM-DD value is written as an unquoted date (new entry and new key)', () => {
-    const dateFields = new Set(['publishDate']);
-    const fresh = serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, null, { dateFields });
+    const schema = { type: 'object', properties: { publishDate: DATE, code: { type: 'string' } } };
+    const fresh = serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, null, { schema });
     assert.match(fresh, /^publishDate: 2026-02-01$/m, fresh);
     assert.ok(matter(fresh, {}).data.publishDate instanceof Date);
-    const added = serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, '---\ntitle: T\n---\nHi\n', { dateFields });
+    const added = serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, '---\ntitle: T\n---\nHi\n', { schema });
     assert.equal(added, '---\ntitle: T\npublishDate: 2026-02-01\n---\nHi\n');
   });
 
@@ -241,33 +241,34 @@ try {
       assert.ok(when instanceof Date, `${sent}: must stay a Date, got ${JSON.stringify(when)} in ${out}`);
       assert.equal(when.toISOString(), '2026-01-16T09:30:00.000Z', sent);
     }
-    const fresh = serializeMarkdown('Hi', { when: '2026-01-16T09:30' }, null, { dateFields: new Set(['when']) });
+    const fresh = serializeMarkdown('Hi', { when: '2026-01-16T09:30' }, null, { schema: { type: 'object', properties: { when: DATE } } });
     assert.equal(matter(fresh, {}).data.when.toISOString(), '2026-01-16T09:30:00.000Z', fresh);
   });
 
   await check('schema date field: an existing quoted (string) value stays a string; a non-date field is never converted', () => {
-    const dateFields = new Set(['publishDate']);
-    const kept = serializeMarkdown('Hi', { publishDate: '2026-03-01' }, "---\npublishDate: '2026-01-15'\n---\nHi\n", { dateFields });
+    const schema = { type: 'object', properties: { publishDate: DATE, code: { type: 'string' } } };
+    const kept = serializeMarkdown('Hi', { publishDate: '2026-03-01' }, "---\npublishDate: '2026-01-15'\n---\nHi\n", { schema });
     assert.equal(matter(kept, {}).data.publishDate, '2026-03-01');
-    const other = serializeMarkdown('Hi', { code: '2026-02-01' }, null, { dateFields });
+    const other = serializeMarkdown('Hi', { code: '2026-02-01' }, null, { schema });
     assert.equal(matter(other, {}).data.code, '2026-02-01', 'not in the date set: stays a string');
     const noSchema = serializeMarkdown('Hi', { publishDate: '2026-02-01' }, null);
     assert.equal(matter(noSchema, {}).data.publishDate, '2026-02-01', 'no schema information: no guessing from the string');
   });
 
-  await check('dateFieldsFromSchema reads the parser\'s x-astroadmin-date marker, not format alone', () => {
+  await check('the serialiser reads the parser\'s x-astroadmin-date marker, not format alone', () => {
     // z.date()/z.coerce.date() carry 'x-astroadmin-date'; z.iso.date() and zod 3's
     // z.string().date() also emit format: 'date' but are STRINGS and must stay so.
-    const fields = dateFieldsFromSchema({ type: 'object', properties: {
-      a: { type: 'string', format: 'date', 'x-astroadmin-date': true },
-      b: { type: 'string', format: 'date-time', 'x-astroadmin-date': true },
-      c: { anyOf: [{ type: 'string', format: 'date', 'x-astroadmin-date': true }, { type: 'null' }] },
+    const schema = { type: 'object', properties: {
+      a: DATE,
+      b: { ...DATE, format: 'date-time' },
+      c: { anyOf: [DATE, { type: 'null' }] },
       d: { type: 'string' },
       isoString: { type: 'string', format: 'date' },
       isoDateTime: { type: 'string', format: 'date-time' },
-    } });
-    assert.deepEqual([...fields].sort(), ['a', 'b', 'c']);
-    assert.equal(dateFieldsFromSchema(null).size, 0);
+    } };
+    const sent = Object.fromEntries(Object.keys(schema.properties).map((key) => [key, '2026-02-01']));
+    const written = matter(serializeMarkdown('Hi', sent, null, { schema }), {}).data;
+    assert.deepEqual(Object.keys(written).filter((key) => written[key] instanceof Date), ['a', 'b', 'c']);
   });
 
   await check('the files store hands the parsed schema\'s date fields to the serialiser', async () => {
