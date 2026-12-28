@@ -14,6 +14,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { runDoctor, DOCTOR_CHECKS } from '../server/doctor/index.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-doctor-static-'));
@@ -71,17 +72,7 @@ async function staticResults(siteDir) {
   return Object.fromEntries(report.results.map((result) => [result.id, result]));
 }
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 try {
   console.log('\n🧪 doctor: static checks\n' + '='.repeat(40));
@@ -381,5 +372,4 @@ export default defineConfig({ integrations: [astroadmin()], ${VITE} });
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

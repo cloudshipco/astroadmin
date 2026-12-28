@@ -13,6 +13,7 @@
 
 import assert from 'assert';
 import { scanHtml, scanBuiltPages, listBuiltPagePaths } from '../server/doctor/html-scan.js';
+import { createChecker } from './helpers/check.js';
 import {
   computeFieldCoverage,
   describeEntryFields,
@@ -123,17 +124,7 @@ const aboutEntry = {
   },
 };
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 async function pagesFor(html, pagePath = '/about') {
   return new Map([[pagePath, await scanHtml(html)]]);
@@ -648,5 +639,4 @@ await check('head: a block root in <head> still counts, as the integration picks
   assert.deepEqual(scan.blockIndexes, [0, 0, 1]);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

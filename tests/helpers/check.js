@@ -1,0 +1,75 @@
+/**
+ * Counts a test file's checks, so its last line and exit code cannot say
+ * "passed" for a run that failed, or for one that checked nothing (#94).
+ *
+ *   import { createChecker } from './helpers/check.js';
+ *   const { check, finish } = createChecker();
+ *   check('adds', () => assert.equal(1 + 1, 2));       // sync: no await needed
+ *   await check('loads', async () => { ... });          // async: await it
+ *   finish();                                           // last line of the file
+ *
+ * A failing check prints `❌ name` and its error to stderr and the file goes
+ * on. The exit code is non-zero when a check failed, when no check ran, when
+ * a check was not awaited, and when the process ends without finish() (it
+ * ended early, or the file forgot it). Nothing here calls process.exit, so
+ * `finally` blocks and servers' closes still run, and nothing here sets the
+ * exit code back to 0, so a failure the file records itself still counts.
+ *
+ * Not a test file: run-unit does not run it.
+ */
+
+/**
+ * @returns {{
+ *   check: (name: string, run: () => unknown) => unknown,
+ *   finish: () => {passed: number, failed: number},
+ * }} `check` returns a promise when `run` does, else undefined.
+ */
+export function createChecker() {
+  let passed = 0;
+  let failed = 0;
+  let pending = 0;
+  let finished = false;
+
+  process.on('exit', (code) => {
+    if (finished) return;
+    console.error(`❌ The file ended without finish(): ${passed} passed, ${failed} failed so far.`);
+    if (code === 0) process.exitCode = 1;
+  });
+
+  function pass(name) {
+    passed++;
+    console.log(`✅ ${name}`);
+  }
+
+  function fail(name, error) {
+    failed++;
+    process.exitCode = 1;
+    console.error(`❌ ${name}\n   ${error?.stack || error?.message || error}`);
+  }
+
+  function check(name, run) {
+    let result;
+    try {
+      result = run();
+    } catch (error) {
+      fail(name, error);
+      return undefined;
+    }
+    if (typeof result?.then !== 'function') {
+      pass(name);
+      return undefined;
+    }
+    pending++;
+    return Promise.resolve(result).then(() => pass(name), (error) => fail(name, error)).finally(() => { pending--; });
+  }
+
+  function finish() {
+    finished = true;
+    if (pending > 0) fail(`${pending} check(s) were not awaited`, 'finish() ran while they were still running');
+    else if (passed + failed === 0) fail('no check ran', 'finish() ran and nothing had been checked');
+    console.log(`\n${passed} passed, ${failed} failed.`);
+    return { passed, failed };
+  }
+
+  return { check, finish };
+}

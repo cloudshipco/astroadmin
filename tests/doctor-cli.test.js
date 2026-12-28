@@ -11,6 +11,7 @@ import { spawn, spawnSync, execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-doctor-cli-'));
@@ -51,27 +52,7 @@ import astroadmin from 'astroadmin/integration';
 export default defineConfig({ integrations: [astroadmin()], vite: { server: { allowedHosts: ['localhost'], hmr: false } } });
 `;
 
-let passed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
-async function checkAsync(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 try {
   console.log('\n🧪 doctor: the CLI\n' + '='.repeat(40));
@@ -124,7 +105,7 @@ export const collections = {
   const { findAstroExecutable } = await import('../server/utils/astro-bin.js');
   const doctorBuilding = (siteDir) => spawnSync('bun', [path.join(repoRoot, 'bin/cli.js'), 'doctor', '--project', siteDir, '--json'], { encoding: 'utf-8', timeout: 120_000 });
 
-  await checkAsync('the build uses the site\'s installed astro: its own, or one hoisted above a monorepo subdir, else none', async () => {
+  await check('the build uses the site\'s installed astro: its own, or one hoisted above a monorepo subdir, else none', async () => {
     // The bin astro's own package.json declares, as its .bin link would run it.
     const astroPackage = JSON.parse(fs.readFileSync(path.join(repoRoot, 'node_modules', 'astro', 'package.json'), 'utf-8'));
     const installedAstro = fs.realpathSync(path.join(repoRoot, 'node_modules', 'astro', typeof astroPackage.bin === 'string' ? astroPackage.bin : astroPackage.bin.astro));
@@ -142,7 +123,7 @@ export const collections = {
     assert.equal(await findAstroExecutable(bare), null);
   });
 
-  await checkAsync('a site with no installed astro fails the build check clearly, without fetching one', async () => {
+  await check('a site with no installed astro fails the build check clearly, without fetching one', async () => {
     const bare = path.join(tempRoot, 'no-astro');
     writeFile(bare, 'package.json', JSON.stringify({ type: 'module' }));
     writeFile(bare, 'astro.config.mjs', HOSTED);
@@ -157,7 +138,7 @@ export const collections = {
     assert.equal(fs.existsSync(path.join(bare, 'node_modules')), false, 'nothing was installed into the site');
   });
 
-  await checkAsync('control: a site with astro installed builds with it (no --build) and the built checks run', async () => {
+  await check('control: a site with astro installed builds with it (no --build) and the built checks run', async () => {
     const site = makeSite('builds', HOSTED);
     // The site's own node_modules: this repo's astro and zod (the editor's
     // schema reader needs the site's zod), and astroadmin itself (which the
@@ -194,7 +175,7 @@ const home = await getEntry('pages', 'home');
   // clean-up check below has a positive control (the folder existed).
   const recordOutDir = (name) => `import fs from 'fs';\nfs.writeFileSync(${JSON.stringify(path.join(tempRoot, `${name}.outdir`))}, process.argv[process.argv.indexOf('--outDir') + 1]);\n`;
 
-  await checkAsync('a failed build\'s details point at the output above, never a server log (#73)', async () => {
+  await check('a failed build\'s details point at the output above, never a server log (#73)', async () => {
     const noCode = failingBuildSite('build-fails-no-code', `${recordOutDir('build-fails-no-code')}console.error('something went wrong'); process.exit(1);\n`);
     const withCode = failingBuildSite('build-fails-unknown-code', `${recordOutDir('build-fails-unknown-code')}console.error('[SomethingOddHappened] it broke'); process.exit(1);\n`);
     for (const site of [noCode, withCode]) {
@@ -221,7 +202,7 @@ const home = await getEntry('pages', 'home');
     assert.match(buildProblems('[SomethingOddHappened] x').map((problem) => problem.message).join(' '), /see the server log/);
   });
 
-  await checkAsync('the doctor builds into a folder inside the site (node_modules/.cache), even when the temp directory is on its filesystem (#73)', async () => {
+  await check('the doctor builds into a folder inside the site (node_modules/.cache), even when the temp directory is on its filesystem (#73)', async () => {
     // A proxy for #73: Astro 6.3 loses src/assets images when outDir is
     // outside the project root, which this repo's Astro 7 does not reproduce.
     const { doctorOutDirParent } = await import('../server/doctor/checks.js');
@@ -276,7 +257,7 @@ setTimeout(() => {
     return { outDir, exit, output, duringBuild, finished: fs.existsSync(path.join(tempRoot, `${name}.finished`)) };
   };
 
-  await checkAsync('Ctrl-C during the doctor\'s build stops the build and removes its folder, exit 130', async () => {
+  await check('Ctrl-C during the doctor\'s build stops the build and removes its folder, exit 130', async () => {
     const site = failingBuildSite('interrupted-build', slowBuildScript('interrupted-build'));
     const { outDir, exit, output, finished } = await interruptDoctorBuild('interrupted-build', site, 'SIGINT');
     assert.equal(path.dirname(outDir), path.join(site, 'node_modules', '.cache'), outDir);
@@ -286,7 +267,7 @@ setTimeout(() => {
     assert.match(output, /The doctor was interrupted; its build was stopped and removed\./, output);
   });
 
-  await checkAsync('SIGTERM during the doctor\'s build does the same, exit 143', async () => {
+  await check('SIGTERM during the doctor\'s build does the same, exit 143', async () => {
     const site = failingBuildSite('terminated-build', slowBuildScript('terminated-build'));
     const { outDir, exit, output, finished } = await interruptDoctorBuild('terminated-build', site, 'SIGTERM');
     assert.equal(finished, false, 'the build kept running after the doctor stopped');
@@ -294,7 +275,7 @@ setTimeout(() => {
     assert.equal(exit.code, 143, `exit ${JSON.stringify(exit)}\n${output}`);
   });
 
-  await checkAsync('interrupted with no build started: exit 130, and it does not claim to have removed a build', async () => {
+  await check('interrupted with no build started: exit 130, and it does not claim to have removed a build', async () => {
     // --build, so nothing is built; the content config (loaded in the
     // doctor's own process) records that it is loading, then waits.
     const site = makeSite('interrupted-no-build', HOSTED);
@@ -321,7 +302,7 @@ export const collections = { pages: defineCollection({ loader: glob({ pattern: '
     assert.equal(stdout, '', 'an interrupted --json run prints nothing on stdout');
   });
 
-  await checkAsync('interrupted after its build finished: exit 130, the folder is removed, and it does not claim to have stopped a build', async () => {
+  await check('interrupted after its build finished: exit 130, the folder is removed, and it does not claim to have stopped a build', async () => {
     // The build writes a page and exits at once; the content config, loaded
     // by the built checks in the doctor's own process, then waits.
     const startedFile = path.join(tempRoot, 'interrupted-after-build.started');
@@ -357,7 +338,7 @@ export const collections = {};
     assert.equal(stdout, '', 'an interrupted --json run prints nothing on stdout');
   });
 
-  await checkAsync('a site with no node_modules of its own builds into an ignored .astroadmin-doctor folder; interrupted, its build is removed and the folder kept', async () => {
+  await check('a site with no node_modules of its own builds into an ignored .astroadmin-doctor folder; interrupted, its build is removed and the folder kept', async () => {
     // A site in a subdirectory of its repository, astro hoisted to the top.
     const monorepo = path.join(tempRoot, 'monorepo-fallback');
     const site = path.join(monorepo, 'apps', 'site');
@@ -385,7 +366,7 @@ export const collections = {};
     assert.equal(untrackedDuringBuild(), '', 'the folder left behind shows up as untracked');
   });
 
-  await checkAsync('an --build directory with no HTML fails, and the built checks do not pass', async () => {
+  await check('an --build directory with no HTML fails, and the built checks do not pass', async () => {
     const site = makeSite('empty-build', HOSTED);
     fs.mkdirSync(path.join(site, 'empty-dist'));
     const run = spawnSync('bun', [path.join(repoRoot, 'bin/cli.js'), 'doctor', '--project', site, '--build', path.join(site, 'empty-dist'), '--json'], { encoding: 'utf-8' });
@@ -400,5 +381,4 @@ export const collections = {};
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();
