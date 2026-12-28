@@ -85,6 +85,37 @@ rest follow in their natural order. The default is `['pages']`. When two
 collections preview at the same page, the one listed first is selected when
 an editor navigates to that page in the preview.
 
+## Single-entry collections
+
+Some collections hold one entry the site always reads: its settings, a
+banner. The editor offers no "+ New" and no Delete for these, and the server
+refuses both, since a second entry would never be shown and a missing one
+usually breaks the build.
+
+A `file()` collection whose schema fixes the entry's id is recognised with no
+configuration:
+
+```javascript
+const siteSettings = defineCollection({
+  loader: file('src/content/site-settings.json'),
+  schema: z.object({ id: z.literal('site-settings'), siteName: z.string() }),
+});
+```
+
+So is one whose entries have no `id` and a fixed `slug`. List any other in
+`singletons`:
+
+```javascript
+export default {
+  singletons: ['siteSettings'],
+};
+```
+
+While the collection is empty its "+ New" is offered, so the entry can be
+created (under its fixed id, where the schema sets one). If it already holds
+more than one, the extra ones can be deleted. On a site with translations,
+an entry that cannot be deleted keeps all of them.
+
 ## Authentication
 
 The default login is `admin` / `admin`. For anything reachable by others,

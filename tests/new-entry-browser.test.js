@@ -1,0 +1,293 @@
+/**
+ * What an editor can add, and what is then saved, in the real dashboard in
+ * Chromium (Playwright), against a throwaway site, asserting the saved files:
+ *   - a single-entry collection (#106) offers no "+ New" and no Delete once it
+ *     has its entry; an empty one offers "+ New", which opens the one entry
+ *     under its fixed id and saves it there. Control: an ordinary collection
+ *     offers both;
+ *   - a new entry shows "Choose..." for an enum nobody chose (#99) and saves
+ *     no value for it until one is chosen;
+ *   - blocks inside a card (#100): opened, added, deleted and dragged in the
+ *     item modal with the mouse;
+ *   - a warning reads "Order needs a number.", with zod's words folded away
+ *     until "Technical details" is clicked (#60).
+ *   - a collection whose file cannot be edited here (YAML, #85) says so in the
+ *     picker and the reference picker, and offers no "+ New".
+ * "Can be clicked" means elementFromPoint at the control's centre lands on it.
+ *
+ * Runs createServer() in this process (no git, no Astro preview).
+ * CHROMIUM_PATH picks the browser, else a downloaded Playwright headless
+ * shell. SCREENSHOTS=<dir> saves pictures.
+ *
+ *   bun tests/new-entry-browser.test.js     (~10 s)
+ */
+
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+import { launchChromium } from './chromium-path.js';
+
+const repoRoot = path.resolve(import.meta.dir, '..');
+const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-new-entry-')));
+process.env.ASTROADMIN_PROJECT_ROOT = projectRoot;
+process.env.GIT_ENABLED = 'false';
+process.env.ADMIN_USERNAME = 'admin';
+process.env.ADMIN_PASSWORD = 'admin';
+delete process.env.ADMIN_PASSWORD_HASH;
+delete process.env.ASTROADMIN_CONTENT_STORE;
+
+const filePath = (relativePath) => path.join(projectRoot, relativePath);
+function writeProjectFile(relativePath, content) {
+  fs.mkdirSync(path.dirname(filePath(relativePath)), { recursive: true });
+  fs.writeFileSync(filePath(relativePath), content);
+}
+fs.symlinkSync(path.join(repoRoot, 'node_modules'), filePath('node_modules'), 'dir');
+writeProjectFile('package.json', JSON.stringify({ type: 'module' }));
+writeProjectFile('src/content.config.ts', `import { defineCollection, reference, z } from 'astro:content';
+import { file, glob } from 'astro/loaders';
+const list = (name, schema) => defineCollection({ loader: file('src/data/' + name + '.json'), schema: z.object(schema) });
+const blocks = z.array(z.discriminatedUnion('type', [
+  z.object({ type: z.literal('note'), heading: z.string(), note: z.string().min(1).optional() }),
+  z.object({ type: z.literal('quote'), quote: z.string() }),
+]));
+export const collections = {
+  settings: list('settings', { id: z.literal('site-settings'), title: z.string() }),
+  banner: list('banner', { id: z.literal('site-banner'), title: z.string() }),
+  yamlTeam: defineCollection({ loader: file('src/data/team.yaml'), schema: z.object({ name: z.string() }) }),
+  pages: defineCollection({ loader: glob({ pattern: '**/*.json', base: './src/content/pages' }), schema: z.object({
+    title: z.string(),
+    order: z.number(),
+    align: z.enum(['left', 'right']).optional(),
+    theme: z.enum(['light', 'dark']),
+    tone: z.enum(['calm', 'loud']).default('loud'),
+    lead: reference('yamlTeam').optional(),
+    cards: z.array(z.object({ name: z.string(), blocks })),
+  }) }),
+};
+`);
+writeProjectFile('src/data/settings.json', `${JSON.stringify([{ id: 'site-settings', title: 'Site' }], null, 2)}\n`);
+writeProjectFile('src/data/banner.json', '[]\n');
+writeProjectFile('src/data/team.yaml', '- id: ada\n  name: Ada\n');
+const HOME = {
+  title: 'Home',
+  order: 1,
+  theme: 'light',
+  cards: [{ name: 'First', blocks: [{ type: 'quote', quote: 'one' }, { type: 'note', heading: 'two', note: 'kept' }, { type: 'quote', quote: 'three' }] }],
+};
+writeProjectFile('src/content/pages/home.json', `${JSON.stringify(HOME, null, 2)}\n`);
+
+let passed = 0;
+let failed = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`✅ ${name}`);
+  } catch (error) {
+    failed++;
+    console.log(`❌ ${name}\n   ${error.stack || error.message}`);
+  }
+}
+
+/** Poll a JSON file until `predicate` holds for it (saves are debounced). */
+async function waitForSaved(relativePath, predicate, what) {
+  const deadline = Date.now() + 8000;
+  let text = '';
+  while (Date.now() < deadline) {
+    text = fs.existsSync(filePath(relativePath)) ? fs.readFileSync(filePath(relativePath), 'utf8') : '';
+    try {
+      const saved = JSON.parse(text);
+      if (predicate(saved)) return saved;
+    } catch { /* not there yet */ }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`${what}; ${relativePath} is:\n${text}`);
+}
+
+const { createServer } = await import('../server/index.js');
+const { app } = await createServer();
+const server = app.listen(0, '127.0.0.1');
+await new Promise((resolve) => server.once('listening', resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+let browser;
+try {
+  browser = await launchChromium(chromium);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  page.setDefaultTimeout(8000);
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('dialog', (dialog) => dialog.accept());
+  const screenshot = async (name) => {
+    if (process.env.SCREENSHOTS) await page.screenshot({ path: path.join(process.env.SCREENSHOTS, `${name}.png`) });
+  };
+
+  /** Whether a click at the control's centre reaches it. */
+  const canClick = (locator) => locator.evaluate((element) => {
+    element.scrollIntoView({ block: 'center' });
+    const box = element.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return false;
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit !== null && element.contains(hit);
+  });
+  const deleteButton = page.locator('#deleteEntryBtn');
+  const pickerRows = async () => {
+    await page.locator('.entry-picker-button').click();
+    const rows = page.locator('.entry-picker-row');
+    await rows.first().waitFor();
+    return rows;
+  };
+  const openEntry = async (collection, slug) => {
+    await page.goto(`${base}/dashboard/${collection}/${slug}`);
+    await page.locator('#editorForm [name="title"]').waitFor();
+  };
+  const optionShown = (locator) => locator.evaluate((select) => select.selectedOptions[0].textContent.trim());
+
+  await page.goto(`${base}/login`);
+  await page.fill('#username', 'admin');
+  await page.fill('#password', 'admin');
+  await Promise.all([page.waitForURL(/dashboard/), page.press('#password', 'Enter')]);
+
+  await check('a single-entry collection has no "+ New" and no Delete; an ordinary one has both (control)', async () => {
+    await openEntry('settings', 'site-settings');
+    assert.equal(await deleteButton.isVisible(), false, 'no Delete on the one entry');
+    const names = await (await pickerRows()).allTextContents();
+    await screenshot('picker');
+    const newRows = names.map((name) => name.trim()).filter((name) => name.startsWith('+ New'));
+    assert.equal(newRows.length, 2, JSON.stringify(names));
+    assert.ok(newRows.some((name) => /page/i.test(name)) && newRows.some((name) => /banner/i.test(name)), JSON.stringify(newRows));
+    assert.ok(await canClick(page.locator('.entry-picker-row.is-new').first()), 'control: a "+ New" row can be clicked');
+    await page.keyboard.press('Escape');
+    await openEntry('pages', 'home');
+    assert.ok(await canClick(deleteButton), 'control: Delete can be clicked on a page');
+  });
+
+  await check('"+ New" of an empty single-entry collection saves the entry under its fixed id, then is gone', async () => {
+    await (await pickerRows()).filter({ hasText: /new.*banner/i }).click();
+    const title = page.locator('#editorForm [name="title"]');
+    await page.waitForFunction(() => document.querySelector('#editorForm [name="title"]')?.value === '');
+    assert.equal(await page.locator('#newItemModal').isVisible(), false, 'no name is asked for');
+    assert.equal(await page.locator('#editorForm [name="id"]').isVisible(), false, 'nor offered as a field');
+    await title.fill('Sale on');
+    const saved = await waitForSaved('src/data/banner.json', (entries) => entries.length > 0 && entries[0].title === 'Sale on', 'the banner was not saved');
+    assert.deepEqual(saved, [{ id: 'site-banner', title: 'Sale on' }]);
+    await page.waitForFunction(() => /saved/i.test(document.getElementById('saveStatus').textContent));
+    await page.waitForTimeout(500);
+    assert.equal(await deleteButton.isVisible(), false, 'no Delete once it is saved');
+    const names = await (await pickerRows()).allTextContents();
+    assert.deepEqual(names.filter((name) => /new.*banner/i.test(name)), [], 'no second one is offered');
+    await page.keyboard.press('Escape');
+  });
+
+  await check('a new page: "Choose..." is shown and not saved, a default is, and a choice is', async () => {
+    await (await pickerRows()).filter({ hasText: /new page/i }).click();
+    await page.fill('#newItemSlug', 'about');
+    await page.click('#newItemCreateBtn');
+    const theme = page.locator('#editorForm [name="theme"]');
+    await theme.waitFor();
+    assert.equal(await optionShown(theme), 'Choose...');
+    assert.equal(await optionShown(page.locator('#editorForm [name="align"]')), 'Choose...');
+    assert.match(await optionShown(page.locator('#editorForm [name="tone"]')), /^loud$/i);
+    await page.locator('#editorForm [name="title"]').fill('About');
+    const saved = await waitForSaved('src/content/pages/about.json', (entry) => entry.title === 'About', 'the page was not saved');
+    assert.ok(!('theme' in saved) && !('align' in saved), JSON.stringify(saved));
+    assert.equal(saved.tone, 'loud');
+    await theme.selectOption('dark');
+    const chosen = await waitForSaved('src/content/pages/about.json', (entry) => entry.theme === 'dark', 'the choice was not saved');
+    assert.ok(!('align' in chosen), JSON.stringify(chosen));
+  });
+
+  await check('a warning is a sentence; zod\'s words are behind "Technical details"', async () => {
+    await openEntry('pages', 'home');
+    await page.locator('#editorForm [name="order"]').fill('');
+    const line = page.locator('.entry-problems li', { hasText: 'Order needs a number.' }).first();
+    await line.waitFor();
+    assert.equal(await page.locator('.field-problem').first().textContent(), 'Order needs a number.');
+    const raw = page.locator('.entry-problems details li');
+    assert.equal(await raw.isVisible(), false, 'folded away');
+    const heading = page.locator('.entry-problems details summary');
+    assert.ok(await canClick(heading));
+    await heading.click();
+    assert.equal(await raw.isVisible(), true);
+    assert.match(await raw.textContent(), /^order: Invalid input: expected number/);
+    await screenshot('warning');
+    await page.locator('#editorForm [name="order"]').fill('1');
+    await waitForSaved('src/content/pages/home.json', (entry) => entry.order === 1, 'the number was not saved');
+  });
+
+  await check('blocks in the item modal: opened, added, deleted and dragged, then saved', async () => {
+    await openEntry('pages', 'home');
+    await page.locator('#editorForm .array-card-edit').first().click();
+    const modal = page.locator('.array-item-edit-overlay');
+    const blocks = modal.locator('.block-item');
+    await blocks.first().waitFor();
+    assert.equal(await blocks.count(), 3);
+    const quote = modal.locator('[name="blocks[0].quote"]');
+    assert.equal(await quote.isVisible(), false, 'closed at first');
+    const header = blocks.nth(0).locator('.toggle-block-header');
+    assert.ok(await canClick(header));
+    await header.click();
+    assert.equal(await quote.isVisible(), true, 'a click opens it');
+    await screenshot('modal-blocks');
+    await quote.fill('one, edited');
+    await header.click();
+    assert.equal(await quote.isVisible(), false, 'and another closes it');
+
+    await modal.locator('.add-block-type').selectOption('note');
+    const add = modal.locator('.add-block-btn');
+    assert.ok(await canClick(add));
+    await add.click();
+    assert.equal(await blocks.count(), 4, 'one click adds one block');
+    await modal.locator('[name="blocks[3].heading"]').fill('added');
+
+    await blocks.nth(2).locator('.toggle-block-header').click();
+    const remove = blocks.nth(2).locator('.remove-block');
+    assert.ok(await canClick(remove));
+    await remove.click();
+    assert.equal(await blocks.count(), 3, 'one click deletes one block');
+
+    // The note (second) is dragged above the first quote.
+    await blocks.nth(1).locator('.block-drag-handle').dragTo(blocks.nth(0), { targetPosition: { x: 40, y: 3 } });
+    assert.equal(await modal.locator('[name="blocks[0].heading"]').inputValue(), 'two', 'the drag moved it');
+
+    await modal.locator('[data-save]').click();
+    const saved = await waitForSaved('src/content/pages/home.json', (entry) => entry.cards[0].blocks[0].type === 'note', 'the card was not saved');
+    // The new note's empty optional field, which the schema refuses, is left out.
+    assert.deepEqual(saved, {
+      ...HOME,
+      cards: [{ name: 'First', blocks: [{ type: 'note', heading: 'two', note: 'kept' }, { type: 'quote', quote: 'one, edited' }, { type: 'note', heading: 'added' }] }],
+    });
+  });
+
+  await check('a collection in a YAML file says why it has no entries, and offers no "+ New"', async () => {
+    await openEntry('pages', 'home');
+    const REASON = /stored in a YAML file, which cannot be edited here/;
+    const names = await (await pickerRows()).allTextContents();
+    assert.deepEqual(names.filter((name) => /team/i.test(name)), [], 'nothing to choose or add');
+    assert.ok(names.some((name) => /new page/i.test(name)), 'control');
+    const note = page.locator('.entry-picker-note');
+    assert.match(await note.textContent(), REASON);
+    assert.ok(await canClick(note), 'the sentence is in view');
+    await screenshot('uneditable');
+    await page.fill('.entry-picker-search', 'yaml team');
+    assert.equal(await note.isVisible(), true, 'found by the collection name');
+    assert.equal(await page.locator('.entry-picker-empty').isVisible(), false);
+    await page.fill('.entry-picker-search', 'home');
+    assert.equal(await note.count(), 0);
+    assert.equal(await page.locator('.entry-picker-row').count(), 1, 'control: the search still finds an entry');
+    await page.keyboard.press('Escape');
+    await page.locator('#editorForm [data-collection="yamlTeam"] button').first().click();
+    await page.getByText(REASON).last().waitFor();
+  });
+
+  await check('no script error in the dashboard', () => assert.deepEqual(pageErrors, []));
+} finally {
+  await browser?.close();
+  server.close();
+  fs.rmSync(projectRoot, { recursive: true, force: true });
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed > 0 ? 1 : 0);

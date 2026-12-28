@@ -17,6 +17,7 @@ import { detectPreviewRoutes } from '../utils/routes.js';
 import { discoverStaticPages } from '../utils/page-discovery.js';
 import { enrichSchemaWithBlockTypes } from '../utils/block-types.js';
 import { isContentPathError } from '../utils/glob-files.js';
+import { singletonOf } from '../utils/singletons.js';
 
 /** An undeclared collection name is a 400 that names no server path. */
 function refusedCollection(error, res) {
@@ -45,11 +46,13 @@ router.get('/', async (req, res) => {
     const userRoutes = fullConfig.preview?.routes || {};
 
     // Add preview route to each collection
-    const collectionsWithRoutes = collections.map(collection => ({
+    const collectionsWithRoutes = await Promise.all(collections.map(async (collection) => ({
       ...collection,
       // User config takes precedence over auto-detected
       previewRoute: userRoutes[collection.name] || detectedRoutes[collection.name] || null,
-    }));
+      // Null, or what a single-entry collection lets the editor create and delete.
+      singleton: await singletonOf(collection.name, collection.entries),
+    })));
 
     // Discover static pages from src/pages/
     const staticPages = await discoverStaticPages(fullConfig.paths?.projectRoot || process.cwd());

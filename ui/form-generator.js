@@ -136,6 +136,14 @@ function carriedOverAlts(properties, data) {
   return carried;
 }
 
+/** The alt keys an image picker reads for its images that the schema does not declare. */
+function undeclaredAltKeys(properties) {
+  return new Set(Object.entries(properties)
+    .filter(([name, schema]) => isImageField(name, unwrapNullable(schema || {})))
+    .flatMap(([name]) => [`${name}Alt`, `${name}_alt`])
+    .filter((key) => !Object.hasOwn(properties, key)));
+}
+
 /**
  * The key a top-level list is rendered and bound under. A form's controls are
  * named by path from an object, so a list whose items are edited inline (see
@@ -295,11 +303,14 @@ function isNumericType(type) {
 }
 
 /**
- * Whether a field is a nullable number (`type: ['number', 'null']`, or the
- * anyOf shape): its empty box means null, or nothing, but never ''.
+ * Whether an empty control of this field means null, or nothing, but never '':
+ * a nullable number (`type: ['number', 'null']`, or the anyOf shape), boolean
+ * or string enum, none of which accepts ''.
  */
-function isNullableNumber(schema) {
-  return Boolean(schema) && isNullableSchema(schema) && isNumericType(unwrapNullable(schema).type);
+function isNullableWithoutBlank(schema) {
+  if (!schema || !isNullableSchema(schema)) return false;
+  const inner = unwrapNullable(schema);
+  return isNumericType(inner.type) || inner.type === 'boolean' || (Array.isArray(inner.enum) && !inner.enum.includes(''));
 }
 
 /**
@@ -517,7 +528,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        ${literalSelect(fullPath, choices, value, `id="${id}" class="form-input"`)}
+        ${literalSelect(fullPath, choices, value === undefined ? schema.default : value, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -545,15 +556,24 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     `;
   }
 
-  // Handle enum/select
+  // Handle enum/select. As in literalSelect: with no value the schema's
+  // default is shown, else "Choose..." (an empty option, read as absent), and a
+  // stored value that is not a choice is its own option. Showing the first
+  // choice instead saved a value nobody chose (#99). An enum with '' among
+  // its choices needs no "Choose...": that blank choice is what it starts on.
   if (schema.enum) {
+    const shown = displayText(value === undefined ? schema.default : value);
+    const options = schema.enum.map((choice) => ({ value: choice, label: formatLabel(choice) }));
+    if (shown !== '' && !schema.enum.includes(shown)) options.unshift({ value: shown, label: shown });
+    const unchosen = !nullable && shown === '' && !schema.enum.includes('');
+    if (nullable) options.unshift({ value: '', label: 'Not set' });
+    else if (unchosen) options.unshift({ value: '', label: 'Choose...' });
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes}>
-          ${nullable ? `<option value="" ${value === null || value === undefined ? 'selected' : ''}>Not set</option>` : ''}
-          ${schema.enum.map(opt => `
-            <option value="${escapeHtml(opt)}" ${value === opt ? 'selected' : ''}>${escapeHtml(formatLabel(opt))}</option>
+        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes} ${unchosen ? 'data-choose' : ''}>
+          ${options.map((option) => `
+            <option value="${escapeHtml(option.value)}" ${shown === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>
           `).join('')}
         </select>
       </div>
@@ -783,6 +803,12 @@ function literalChoices(schema) {
   return choices;
 }
 
+/** Whether a field is a select over fixed choices: a string enum or a union of literals. */
+function hasFixedChoices(schema) {
+  const inner = unwrapNullable(schema);
+  return literalChoices(inner) !== null || (Array.isArray(inner.enum) && !inner.enum.includes(''));
+}
+
 /** Whether two JSON values are the same value. */
 function sameJsonValue(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -795,8 +821,8 @@ function sameJsonValue(a, b) {
  * first. A stored value that is not a choice is shown as its own option, so
  * the select shows what is stored rather than the first choice. With no
  * value (a new entry, block or item), "Choose..." is selected, an empty
- * option read as nothing chosen: the first literal would be a value nobody
- * chose.
+ * option read as nothing chosen (`data-choose`, as on a string enum's
+ * select): the first literal would be a value nobody chose.
  * @param {string} fullPath - the control's name
  * @param {Array<*>} choices - see literalChoices
  * @param {*} value - the stored value
@@ -810,14 +836,15 @@ function literalSelect(fullPath, choices, value, attributes) {
     return String(choice);
   };
   const known = ordered.some((choice) => sameJsonValue(choice, value));
+  const unchosen = !known && (value === undefined || value === null);
   let stored = '';
-  if (value !== undefined && value !== null && !known) {
-    stored = `<option value="${jsonAttr(value)}" selected>${escapeHtml(displayText(value))}</option>`;
-  } else if (!known) {
+  if (unchosen) {
     stored = '<option value="" selected>Choose...</option>';
+  } else if (!known) {
+    stored = `<option value="${jsonAttr(value)}" selected>${escapeHtml(displayText(value))}</option>`;
   }
   return `
-        <select name="${fullPath}" ${attributes} data-value-type="json">
+        <select name="${fullPath}" ${attributes} data-value-type="json" ${unchosen ? 'data-choose' : ''}>
           ${stored}${ordered.map((choice) => `
           <option value="${jsonAttr(choice)}" ${known && sameJsonValue(choice, value) ? 'selected' : ''}>${escapeHtml(label(choice))}</option>`).join('')}
         </select>`;
@@ -1665,7 +1692,10 @@ export function extractFormData(formElement, schema) {
   // A top-level list of non-objects is read as the one field it is drawn as,
   // by the same rules as any field (untouched items as stored).
   if (isInlineTopLevelList(schema)) {
-    return extractValues(formElement, topLevelListWrapper(schema)).data[TOP_LEVEL_LIST_KEY] ?? [];
+    const { data, blanks } = extractValues(formElement, topLevelListWrapper(schema));
+    const list = data[TOP_LEVEL_LIST_KEY] ?? [];
+    // Named from the list itself, as the entry is saved: `[0].blocks[1].note`.
+    return withBlanks(list, blanks.map((blank) => blank.slice(TOP_LEVEL_LIST_KEY.length)));
   }
 
   // Check for top-level array schema
@@ -1682,7 +1712,7 @@ export function extractFormData(formElement, schema) {
       return cloneValue(storedList);
     }
     try {
-      return JSON.parse(topLevelArrayInput.value || '[]');
+      return withBlanks(JSON.parse(topLevelArrayInput.value || '[]'), cardBlankPaths(topLevelArrayInput, ''));
     } catch (e) {
       console.error('Failed to parse top-level array:', e);
       return [];
@@ -1690,12 +1720,79 @@ export function extractFormData(formElement, schema) {
   }
 
   const { data, blanks } = extractValues(formElement, schema);
-  if (blanks.length > 0) blankOptionalCandidates.set(data, blanks);
-  return data;
+  keepUnrendered(formElement, data, schema);
+  return withBlanks(data, blanks);
+}
+
+/**
+ * Add the stored top-level keys the form shows nothing for (#66): a loose
+ * schema's extra keys, a `$schema`. The editor never saw them, so a save must
+ * not drop them. A rendered key the read left out was left out on purpose (see
+ * extractItem). A schema that allows no other keys refuses them, so there they
+ * are dropped as before; so are an image picker's own alt keys, whose text its
+ * alt control shows once the declared alt is empty: kept, a cleared alt would
+ * come back from them on the next open.
+ */
+function keepUnrendered(formElement, data, schema) {
+  const stored = boundContainers.get(formElement)?.original;
+  if (!stored || schema?.additionalProperties === false) return;
+  const rendered = renderedKeys(formElement);
+  const pickerAlts = undeclaredAltKeys(schema?.properties || {});
+  for (const key of Object.keys(stored)) {
+    if (!rendered.has(key) && !pickerAlts.has(key) && !Object.hasOwn(data, key)) defineOwn(data, key, cloneValue(stored[key]));
+  }
 }
 
 /** @type {WeakMap<object, string[]>} see blankOptionalPaths */
 const blankOptionalCandidates = new WeakMap();
+
+/** A value read from a form, with its block "" recorded for blankOptionalPaths. */
+function withBlanks(value, blanks) {
+  if (blanks.length > 0) blankOptionalCandidates.set(value, blanks);
+  return value;
+}
+
+/**
+ * The blankOptionalPaths of each item of a card list, in the order of the
+ * items its JSON input holds. An item is only JSON there, so what its editor
+ * read from the DOM, as opposed to what was stored, is kept beside it (#100).
+ * @type {WeakMap<HTMLInputElement, string[][]>}
+ */
+const cardBlanks = new WeakMap();
+
+/** The items a card list's JSON input holds, each with its blankOptionalPaths. */
+function readCards(input) {
+  const blanks = cardBlanks.get(input) || [];
+  return JSON.parse(input.value || '[]').map((item, index) => withBlanks(item, blanks[index] || []));
+}
+
+/** Store a card list's items back on its input. */
+function storeCards(input, items) {
+  input.value = JSON.stringify(items);
+  cardBlanks.set(input, items.map(blankOptionalPaths));
+}
+
+/** Store a card list's items, and redraw its cards. */
+function writeCards(input, cardsContainer, items) {
+  storeCards(input, items);
+  const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
+  cardsContainer.innerHTML = items.map((item, index) => generateArrayCard(item, index, schema)).join('');
+}
+
+/** A card list's blank paths, from the entry (or item) that holds the list. */
+function cardBlankPaths(input, listPath) {
+  return (cardBlanks.get(input) || []).flatMap((blanks, index) => blanks.map((blank) => `${listPath}[${index}].${blank}`));
+}
+
+/**
+ * The paths among `paths` at or under `fromPath`, as they read once what is
+ * there sits at `toPath`.
+ */
+function pathsUnder(paths, fromPath, toPath) {
+  return paths
+    .filter((path) => path === fromPath || path.startsWith(`${fromPath}.`) || path.startsWith(`${fromPath}[`))
+    .map((path) => toPath + path.slice(fromPath.length));
+}
 
 /**
  * The paths (`blocks[1].caption`) of the "" values in a saved entry that are
@@ -1768,6 +1865,11 @@ function extractValues(container, schema) {
   const before = Object.keys(data);
   const blanks = [];
   cleanEmptyValues(data, schema, false, kept, '', { constants, blanks });
+  if (binding) blanks.push(...binding.restoredBlanks);
+  // The cards' own, recorded by their item editors, unless the list is as stored.
+  container.querySelectorAll('input[data-array-data]').forEach((input) => {
+    if (!binding || !controlUnchanged(binding, input)) blanks.push(...cardBlankPaths(input, input.name));
+  });
   return { data, removed: before.filter((key) => !(key in data)), blanks };
 }
 
@@ -1781,14 +1883,15 @@ function finalItemPaths(items, listPath) {
  * renders read by the same rule as the main form (extractValues), so the item
  * it hands back is final. An untouched field keeps its stored value, '' and
  * [] included; a field the editor emptied is dropped when the schema makes it
- * optional; a property the schema does not render is kept as it was.
+ * optional; a property the schema does not render is kept as it was. The ""
+ * it kept inside blocks are named by blankOptionalPaths, as the form's are.
  * @param {HTMLElement} container - the item editor's form
  * @param {object} item - the item it was opened with
  * @param {object} schema - the item's object schema
  * @returns {object}
  */
 export function extractItem(container, item, schema) {
-  const { data } = extractValues(container, schema);
+  const { data, blanks } = extractValues(container, schema);
   const result = { ...item, ...data };
   // A rendered field missing from what was read was left out on purpose: by
   // cleanup (an emptied optional), by the read itself (an empty number box,
@@ -1797,7 +1900,7 @@ export function extractItem(container, item, schema) {
   for (const key of renderedKeys(container)) {
     if (!(key in data)) delete result[key];
   }
-  return result;
+  return withBlanks(result, blanks);
 }
 
 /**
@@ -1815,7 +1918,10 @@ function renderedKeys(container) {
     if (key) keys.add(key);
   };
   container.querySelectorAll('[data-original-path]').forEach((element) => add(element.getAttribute('data-original-path')));
-  container.querySelectorAll('[name]').forEach((element) => add(element.getAttribute('name')));
+  container.querySelectorAll('[name]').forEach((element) => {
+    if (element.hasAttribute('data-literal-key')) keys.add(element.getAttribute('name'));
+    else add(element.getAttribute('name'));
+  });
   container.querySelectorAll('[data-field]').forEach((element) => add(element.dataset.field));
   container.querySelectorAll('[data-object-field]').forEach((element) => add(element.dataset.objectField));
   return keys;
@@ -1952,10 +2058,13 @@ function readFields(container) {
     // string instead would turn a title of "2024" into the number 2024, and a
     // reference id of "123" into an integer.
     let fieldValue = value;
-    if (input?.type === 'number' && value === '' && input.dataset?.nullable === undefined && !key.endsWith(']')) {
+    const emptyMeansAbsent = input?.type === 'number' || input?.dataset?.choose !== undefined;
+    if (emptyMeansAbsent && value === '' && input.dataset?.nullable === undefined && !key.endsWith(']')) {
       // An empty number box has no number to save, and "" fails every
-      // z.number(): the key is left out (#61), inside a block too (its parent
-      // object is still made, so an object holding only it stays). A nullable
+      // z.number(); a select on "Choose..." (a string enum, #99, or
+      // literalSelect) has nothing chosen. The key is left out (#61), inside a
+      // block too (its parent object is still made, so an object holding only
+      // it stays). A nullable
       // one is cleared to null below; an untouched one gets its stored value
       // back (applyOriginalValues). An item of a list keeps its place.
       setNestedValue(data, key, value);
@@ -1965,16 +2074,7 @@ function readFields(container) {
     if (input?.type === 'number') fieldValue = toNumber(value);
     else if (input?.type === 'date' || input?.type === 'datetime-local') fieldValue = dateControlValue(input, value);
     else if (input?.dataset?.valueType === 'boolean' && (value === 'true' || value === 'false')) fieldValue = value === 'true';
-    else if (input?.dataset?.valueType === 'json') {
-      // "Choose..." (see literalSelect): nothing chosen, left out as an empty
-      // number box is. An item of a list keeps its place.
-      if (value === '' && !key.endsWith(']')) {
-        setNestedValue(data, key, value);
-        deleteNestedValue(data, key);
-        continue;
-      }
-      fieldValue = parseJsonChoice(value);
-    }
+    else if (input?.dataset?.valueType === 'json') fieldValue = parseJsonChoice(value);
     setNestedValue(data, key, nullableControlValue(binding, input, fieldValue));
   }
 
@@ -2047,6 +2147,9 @@ function controlEdited(control) {
 function nullableControlValue(binding, control, value) {
   if (!control || control.dataset?.nullable === undefined || value !== '') return value;
   const bound = binding?.controls.get(control);
+  // An empty row added to a list has no key to leave out and is null, never
+  // '', which a nullable number or boolean refuses (#66).
+  if (!bound && control.name.endsWith(']')) return null;
   // With no baseline, a widget's clear button is the record: a hidden input's
   // defaultValue follows its value, and a value chosen then cleared is back
   // where it started (see setWidgetValue).
@@ -2081,6 +2184,10 @@ function nullableControlValue(binding, control, value) {
  *   path it was rendered from (see applyOriginalValues)
  * @property {Set<Element>} structurallyEdited - lists (and card lists' JSON
  *   inputs) whose rows were added, removed or moved since binding
+ * @property {string[]} blanks - the original's blankOptionalPaths: an item an
+ *   item editor read earlier holds "" that are still the site's zod to judge
+ * @property {string[]} restoredBlanks - those among them that the last
+ *   extraction put back, at their current paths
  * @property {?MutationObserver} observer - watches for those row changes
  */
 
@@ -2124,6 +2231,8 @@ export function bindOriginalValues(container, original) {
     containers: new Map(),
     constants: new Map(),
     structurallyEdited: new Set(),
+    blanks: blankOptionalPaths(original),
+    restoredBlanks: [],
     observer: null,
   };
   for (const control of boundControls(container)) {
@@ -2139,6 +2248,14 @@ export function bindOriginalValues(container, original) {
   }
   for (const constant of container.querySelectorAll('input[name][data-schema-const]')) {
     binding.constants.set(constant, constant.getAttribute('data-original-path') ?? constant.name);
+  }
+  // A list of cards inside this item: each card's own share of the blanks.
+  if (binding.blanks.length > 0) {
+    for (const input of container.querySelectorAll('input[data-array-data]')) {
+      const items = JSON.parse(input.value || '[]');
+      cardBlanks.set(input, items.map((_, index) => pathsUnder(binding.blanks, `${input.name}[${index}]`, '')
+        .map((path) => path.replace(/^\./, ''))));
+    }
   }
   // Rows come and go without any control changing value: a row holding only
   // a constant has no bound control, and a row added then removed leaves the
@@ -2210,6 +2327,12 @@ function applyOriginalValues(container, data) {
   const binding = boundContainers.get(container);
   if (!binding) return restored;
   recordStructuralEdits(binding);
+  binding.restoredBlanks = [];
+  const restore = (currentPath, storedPath) => {
+    putStoredValue(data, currentPath, binding.original, storedPath);
+    restored.add(currentPath);
+    binding.restoredBlanks.push(...pathsUnder(binding.blanks, storedPath, currentPath));
+  };
   const settled = [];
   const insideSettled = (element) => settled.some((outer) => outer.contains(element));
 
@@ -2222,16 +2345,14 @@ function applyOriginalValues(container, data) {
     if (!unchanged) continue;
     const currentPath = containerPath(element);
     if (currentPath === null) continue;
-    putStoredValue(data, currentPath, binding.original, bound.path);
-    restored.add(currentPath);
+    restore(currentPath, bound.path);
     settled.push(element);
   }
 
   for (const [control, bound] of binding.controls) {
     if (!container.contains(control) || insideSettled(control)) continue;
     if (!controlUnchanged(binding, control)) continue;
-    putStoredValue(data, controlPath(control), binding.original, bound.path);
-    restored.add(controlPath(control));
+    restore(controlPath(control), bound.path);
   }
 
   // A const input always carries the schema's value, so it never "changes";
@@ -2242,8 +2363,7 @@ function applyOriginalValues(container, data) {
   for (const [constant, storedPath] of binding.constants) {
     if (!container.contains(constant) || insideSettled(constant)) continue;
     if (getNestedValue(binding.original, storedPath) === undefined) continue;
-    putStoredValue(data, constant.name, binding.original, storedPath);
-    restored.add(constant.name);
+    restore(constant.name, storedPath);
   }
   return restored;
 }
@@ -2405,9 +2525,9 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
       if (schemaKnown && !isRequired) delete obj[key];
       continue;
     }
-    if (value === '' && schemaKnown && isNullableNumber(props[key])) {
-      // An empty nullable number box nobody cleared (a new block, card or
-      // entry; a cleared one is already null): '' fails every number, so it
+    if (value === '' && schemaKnown && isNullableWithoutBlank(props[key])) {
+      // An empty nullable number, boolean or enum nobody cleared (a new block,
+      // card or entry; a cleared one is already null): none accepts '', so it
       // is null where the key is required and left out where it is optional,
       // inside a block too.
       if (isRequired) obj[key] = null;
@@ -2487,8 +2607,8 @@ function setNestedValue(obj, path, value) {
  * Wire up a container of generated fields.
  *
  * Everything here works wherever fields are rendered — the main editor form or
- * the array item modal — so the two can't drift apart. Anything that only makes
- * sense on the main form (blocks, references) lives outside this.
+ * the array item modal — so the two can't drift apart. Block lists are wired
+ * by setupFormHandlers, which both use.
  *
  * @param {HTMLElement} container - Form or modal root
  * @param {Function} [onChange] - Called after any field changes
@@ -2504,12 +2624,18 @@ export function setupFieldHandlers(container, onChange) {
 }
 
 /**
- * Setup event listeners for the main editor form: the shared field handlers,
- * plus the block behaviour that only the form has.
+ * Setup event listeners for a form of fields, the main editor's or an item
+ * editor's: the shared field handlers, plus the block behaviour (a card can
+ * hold a block list too, #100). Each guards itself against a second call.
  */
 export function setupFormHandlers(formElement, onBlockChange) {
   setupFieldHandlers(formElement, onBlockChange);
   setupBlockHandlers(formElement, onBlockChange);
+}
+
+/** Close every block in a container (they are rendered open). */
+export function collapseBlocks(container) {
+  container.querySelectorAll('.block-item').forEach((block) => block.classList.add('collapsed'));
 }
 
 /**
@@ -2827,7 +2953,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
     const index = parseInt(editBtn.dataset.editCard, 10);
     const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
     const hiddenInput = cardsContainer.parentElement.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
+    const items = readCards(hiddenInput);
     const item = items[index];
 
     if (!item) return;
@@ -2837,17 +2963,8 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     // Open editor directly for this specific item
     openSingleItemEditor(item, schema, (updatedItem) => {
-      // Update item in array
       items[index] = updatedItem;
-
-      // Update hidden input
-      if (hiddenInput) {
-        hiddenInput.value = JSON.stringify(items);
-      }
-
-      // Re-render cards with schema for proper title detection
-      const cardSchema = JSON.parse(cardsContainer.dataset.schema || '{}');
-      cardsContainer.innerHTML = items.map((it, i) => generateArrayCard(it, i, cardSchema)).join('');
+      writeCards(hiddenInput, cardsContainer, items);
 
       // Trigger change callback
       if (onBlockChange) onBlockChange();
@@ -2864,19 +2981,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     const index = parseInt(deleteBtn.dataset.deleteCard, 10);
     const hiddenInput = cardsContainer.parentElement.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
-
-    // Remove item
-    items.splice(index, 1);
-
-    // Update hidden input
-    if (hiddenInput) {
-      hiddenInput.value = JSON.stringify(items);
-    }
-
-    // Re-render cards with schema for proper title detection
-    const cardSchema = JSON.parse(cardsContainer.dataset.schema || '{}');
-    cardsContainer.innerHTML = items.map((item, i) => generateArrayCard(item, i, cardSchema)).join('');
+    writeCards(hiddenInput, cardsContainer, readCards(hiddenInput).filter((_, position) => position !== index));
 
     // Trigger change callback
     if (onBlockChange) onBlockChange();
@@ -2893,7 +2998,6 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
     const hiddenInput = formGroup.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
 
     // Create empty item based on schema
     const newItem = createEmptyArrayItem(schema);
@@ -2901,16 +3005,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
     // Open editor for the new item directly
     const { openSingleItemEditor } = await import('./array-editor.js');
     openSingleItemEditor(newItem, schema, (savedItem) => {
-      // Add to items array
-      items.push(savedItem);
-
-      // Update hidden input
-      if (hiddenInput) {
-        hiddenInput.value = JSON.stringify(items);
-      }
-
-      // Re-render cards with schema for proper title detection
-      cardsContainer.innerHTML = items.map((item, i) => generateArrayCard(item, i, schema)).join('');
+      writeCards(hiddenInput, cardsContainer, [...readCards(hiddenInput), savedItem]);
 
       // Trigger change callback
       if (onBlockChange) onBlockChange();
@@ -2925,11 +3020,17 @@ function setupArrayHandlers(formElement, onBlockChange) {
       // Update JSON data in hidden input
       const hiddenInput = container.parentElement?.querySelector('[data-array-data]');
       if (hiddenInput) {
-        const items = JSON.parse(hiddenInput.value || '[]');
+        const items = readCards(hiddenInput);
         const [moved] = items.splice(fromIndex, 1);
         items.splice(toIndex, 0, moved);
-        hiddenInput.value = JSON.stringify(items);
+        storeCards(hiddenInput, items);
       }
+      // The cards were moved, not redrawn: point each one's Edit and Delete
+      // at its new place, or they act on the card that used to be there.
+      container.querySelectorAll('.array-card').forEach((card, index) => {
+        card.querySelectorAll('[data-edit-card]').forEach((button) => { button.dataset.editCard = index; });
+        card.querySelectorAll('[data-delete-card]').forEach((button) => { button.dataset.deleteCard = index; });
+      });
     },
     onChange: onBlockChange
   });
@@ -3087,9 +3188,9 @@ export function createEmptyArrayItem(schema) {
   for (const [key, propSchema] of Object.entries(props)) {
     if (propSchema.default !== undefined) {
       item[key] = propSchema.default;
-    } else if (literalChoices(unwrapNullable(propSchema)) !== null) {
-      // A union of literals starts on "Choose..." (literalSelect): '' or 0
-      // would show as a stored value nobody chose, and be saved.
+    } else if (hasFixedChoices(propSchema)) {
+      // A union of literals or an enum starts on "Choose...": '' or 0 would
+      // show as a stored value nobody chose, and be saved.
     } else if (propSchema.type === 'object' && required.has(key)) {
       item[key] = createEmptyArrayItem(propSchema);
     } else if (propSchema.type === 'string') {
@@ -3222,8 +3323,8 @@ export function createEmptyBlock(blockType, blockSchema) {
 
       if (schema.default !== undefined) {
         block[key] = schema.default;
-      } else if (literalChoices(unwrapNullable(schema)) !== null) {
-        // A union of literals starts on "Choose..." (see createEmptyArrayItem).
+      } else if (hasFixedChoices(schema)) {
+        // Starts on "Choose..." (see createEmptyArrayItem).
       } else if (schema.type === 'array') {
         block[key] = [];
       } else if (schema.type === 'object') {

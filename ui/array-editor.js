@@ -12,7 +12,8 @@ import { pushModal, removeModal } from './modal-stack.js';
 
 import {
   generateFields,
-  setupFieldHandlers,
+  setupFormHandlers,
+  collapseBlocks,
   extractItem,
   bindOriginalValues,
 } from './form-generator.js';
@@ -85,8 +86,9 @@ export function openSingleItemEditor(item, schema, onSave, { isNew = false } = {
   const form = editModal.querySelector('.array-item-edit-form');
 
   // An item's fields get exactly what the main form's fields get: image pickers,
-  // galleries, colour pickers, expanding textareas, nested arrays.
-  setupFieldHandlers(form);
+  // galleries, colour pickers, expanding textareas, nested arrays, blocks.
+  setupFormHandlers(form);
+  collapseBlocks(form);
   // The item it was opened with is what an untouched field saves: Done after
   // editing one field must leave every other value of the item as it was.
   if (!isNew) bindOriginalValues(form, item);

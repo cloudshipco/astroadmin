@@ -1,0 +1,212 @@
+/**
+ * Single-entry collections (#106, server/utils/singletons.js), over HTTP
+ * through the real createServer() app and the real schema parser.
+ *
+ * Pins:
+ *   - what the collections API says of each collection (`singleton`): a file()
+ *     collection whose `id` is a literal (a number too), one keyed by a
+ *     literal `slug`, and any collection `singletons` in astroadmin.config.js
+ *     names. Controls: an ordinary file() collection, a glob() one whose
+ *     schema has a literal id (its entries are keyed by file), and a literal
+ *     id an entry may leave out for its slug are not single-entry;
+ *   - the server refuses a second entry and the deletion of the one there
+ *     (409, a fixed sentence) and the file is byte-identical; editing the
+ *     entry works, and an ordinary collection still takes both;
+ *   - an empty or missing file: the entry can be created, under its fixed name
+ *     only, and then no other;
+ *   - a stray second entry can be edited and deleted, the fixed one not; where
+ *     only the config says so, any can be deleted until one is left;
+ *   - `singletons` naming an undeclared collection is a warning, once.
+ * The buttons are checked in Chromium by new-entry-browser.test.js.
+ *
+ *   bun tests/single-entry.test.js     (<1 s)
+ */
+
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zodToJsonSchema from 'zod-to-json-schema';
+import { z as zod3 } from 'zod/v3';
+
+const repoRoot = path.resolve(import.meta.dir, '..');
+const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-single-entry-')));
+process.env.ASTROADMIN_PROJECT_ROOT = projectRoot;
+process.env.GIT_ENABLED = 'false';
+process.env.ADMIN_USERNAME = 'admin';
+process.env.ADMIN_PASSWORD = 'admin';
+delete process.env.ADMIN_PASSWORD_HASH;
+delete process.env.ASTROADMIN_CONTENT_STORE;
+
+const filePath = (relativePath) => path.join(projectRoot, relativePath);
+function writeProjectFile(relativePath, content) {
+  fs.mkdirSync(path.dirname(filePath(relativePath)), { recursive: true });
+  fs.writeFileSync(filePath(relativePath), content);
+}
+const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const readJsonFile = (relativePath) => JSON.parse(fs.readFileSync(filePath(relativePath), 'utf8'));
+
+fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(projectRoot, 'node_modules'), 'dir');
+writeProjectFile('package.json', JSON.stringify({ type: 'module' }));
+writeProjectFile('astroadmin.config.js', "export default { singletons: ['banner', 'emptyBanner', 'bannner'] };\n");
+writeProjectFile('src/content.config.ts', `import { defineCollection, z } from 'astro:content';
+import { file, glob } from 'astro/loaders';
+const list = (name, schema) => defineCollection({ loader: file('src/data/' + name + '.json'), schema: z.object(schema) });
+const folder = (name, schema) => defineCollection({ loader: glob({ pattern: '**/*.json', base: './src/content/' + name }), schema: z.object(schema) });
+const title = z.string();
+export const collections = {
+  siteSettings: list('siteSettings', { id: z.literal('site-settings'), title }),
+  bySlug: list('bySlug', { slug: z.literal('only'), title }),
+  numbered: list('numbered', { id: z.literal(1), title }),
+  missing: list('missing', { id: z.literal('fixed'), title }),
+  stray: list('stray', { id: z.literal('real'), title }),
+  people: list('people', { id: z.string(), title }),
+  eitherKey: list('eitherKey', { id: z.literal('a').optional(), slug: z.string(), title }),
+  banner: folder('banner', { title }),
+  emptyBanner: folder('emptyBanner', { title }),
+  literalInFolder: folder('literalInFolder', { id: z.literal('x'), title }),
+};
+`);
+writeProjectFile('src/data/siteSettings.json', json([{ id: 'site-settings', title: 'S' }]));
+writeProjectFile('src/data/bySlug.json', json([{ slug: 'only', title: 'S' }]));
+writeProjectFile('src/data/numbered.json', json([{ id: 1, title: 'S' }]));
+writeProjectFile('src/data/stray.json', json([{ id: 'real', title: 'S' }, { id: 'copy', title: 'C' }]));
+writeProjectFile('src/data/people.json', json([{ id: 'ada', title: 'Ada' }]));
+writeProjectFile('src/data/eitherKey.json', json([{ slug: 'b', title: 'B' }]));
+writeProjectFile('src/content/banner/one.json', json({ title: 'One' }));
+writeProjectFile('src/content/banner/two.json', json({ title: 'Two' }));
+writeProjectFile('src/content/literalInFolder/x.json', json({ id: 'x', title: 'X' }));
+
+let passed = 0;
+let failed = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`✅ ${name}`);
+  } catch (error) {
+    failed++;
+    console.log(`❌ ${name}\n   ${error.message}`);
+  }
+}
+
+const warnings = [];
+const realWarn = console.warn;
+console.warn = (...args) => { warnings.push(args.join(' ')); };
+
+const { createServer } = await import('../server/index.js');
+const { app } = await createServer();
+const server = app.listen(0, '127.0.0.1');
+await new Promise((resolve) => server.once('listening', resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+try {
+  const login = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'admin' }),
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const request = async (method, url, body) => {
+    const response = await fetch(`${base}${url}`, {
+      method,
+      headers: { cookie, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const save = (collection, slug, data) => request('POST', `/api/content/${collection}/${slug}`, { data, type: 'data' });
+  const remove = (collection, slug) => request('DELETE', `/api/content/${collection}/${slug}`);
+  const singletons = async () => {
+    const { collections } = (await request('GET', '/api/collections')).body;
+    return Object.fromEntries(collections.map(({ name, singleton }) => [name, singleton]));
+  };
+
+  const CREATE = 'This collection holds one entry only, so another cannot be added.';
+  const DELETE = 'This entry cannot be deleted: the site always needs it.';
+
+  await check('the collections API says which collections hold one entry, and what may be done', async () => {
+    assert.deepEqual(await singletons(), {
+      siteSettings: { entryId: 'site-settings', canCreate: false, keep: ['site-settings'] },
+      bySlug: { entryId: 'only', canCreate: false, keep: ['only'] },
+      numbered: { entryId: '1', canCreate: false, keep: ['1'] },
+      missing: { entryId: 'fixed', canCreate: true, keep: [] },
+      stray: { entryId: 'real', canCreate: false, keep: ['real'] },
+      people: null,
+      eitherKey: null,
+      banner: { entryId: null, canCreate: false, keep: [] },
+      emptyBanner: { entryId: null, canCreate: true, keep: [] },
+      literalInFolder: null,
+    });
+  });
+
+  await check('a second entry and deleting the one there are refused, and the file is untouched', async () => {
+    for (const [collection, slug] of [['siteSettings', 'site-settings'], ['bySlug', 'only'], ['numbered', '1']]) {
+      const before = fs.readFileSync(filePath(`src/data/${collection}.json`), 'utf8');
+      const created = await save(collection, 'another', { title: 'X' });
+      assert.equal(created.status, 409, `${collection}: ${JSON.stringify(created.body)}`);
+      assert.deepEqual(created.body, { success: false, error: 'Entry not created', message: CREATE });
+      const deleted = await remove(collection, slug);
+      assert.equal(deleted.status, 409, `${collection}: ${JSON.stringify(deleted.body)}`);
+      assert.deepEqual(deleted.body, { success: false, error: 'Entry not deleted', message: DELETE });
+      assert.equal(fs.readFileSync(filePath(`src/data/${collection}.json`), 'utf8'), before);
+      // Positive control: the entry itself still saves.
+      assert.equal((await save(collection, slug, { title: 'Edited' })).status, 200);
+      assert.equal(readJsonFile(`src/data/${collection}.json`)[0].title, 'Edited');
+    }
+  });
+
+  await check('a missing file: the entry is created under its fixed name, and no other', async () => {
+    assert.equal((await save('missing', 'other', { title: 'X' })).status, 409);
+    assert.equal(fs.existsSync(filePath('src/data/missing.json')), false);
+    const created = await save('missing', 'fixed', { id: 'fixed', title: 'First' });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.equal(created.body.validation.status, 'valid');
+    assert.deepEqual(readJsonFile('src/data/missing.json'), [{ id: 'fixed', title: 'First' }]);
+    assert.deepEqual((await singletons()).missing, { entryId: 'fixed', canCreate: false, keep: ['fixed'] });
+    assert.equal((await save('missing', 'other', { title: 'X' })).status, 409);
+  });
+
+  await check('a stray entry beside the fixed one can be edited and deleted', async () => {
+    assert.equal((await save('stray', 'copy', { title: 'Edited' })).status, 200);
+    assert.equal((await remove('stray', 'real')).status, 409);
+    assert.equal((await remove('stray', 'copy')).status, 200);
+    assert.deepEqual(readJsonFile('src/data/stray.json').map((entry) => entry.id), ['real']);
+  });
+
+  await check('a configured collection: no third entry, and deletes until one is left', async () => {
+    assert.equal((await save('banner', 'three', { title: 'X' })).status, 409);
+    assert.equal(fs.existsSync(filePath('src/content/banner/three.json')), false);
+    assert.equal((await remove('banner', 'two')).status, 200);
+    assert.equal((await remove('banner', 'one')).status, 409);
+    assert.equal(fs.existsSync(filePath('src/content/banner/one.json')), true);
+    assert.equal((await save('emptyBanner', 'any-name', { title: 'First' })).status, 200);
+    assert.equal((await save('emptyBanner', 'next', { title: 'X' })).status, 409);
+  });
+
+  await check('control: an ordinary collection takes a new entry and gives up its last', async () => {
+    assert.equal((await save('people', 'bo', { title: 'Bo' })).status, 200);
+    assert.equal((await remove('people', 'bo')).status, 200);
+    assert.equal((await remove('people', 'ada')).status, 200);
+    assert.deepEqual(readJsonFile('src/data/people.json'), []);
+  });
+
+  await check('`singletons` naming an undeclared collection warns once', async () => {
+    const named = warnings.filter((line) => line.includes('"bannner"'));
+    assert.equal(named.length, 1, JSON.stringify(warnings));
+  });
+
+  await check("zod 3's literal id is read the same way", async () => {
+    const { pinnedEntryId } = await import('../server/utils/singletons.js');
+    const parsed = (schema) => ({ loaderType: 'file', schema: zodToJsonSchema(schema, { $refStrategy: 'none' }) });
+    assert.equal(pinnedEntryId(parsed(zod3.object({ id: zod3.literal('x'), title: zod3.string() }))), 'x');
+    assert.equal(pinnedEntryId(parsed(zod3.object({ id: zod3.string() }))), null);
+  });
+} finally {
+  console.warn = realWarn;
+  server.close();
+  fs.rmSync(projectRoot, { recursive: true, force: true });
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exitCode = 1;

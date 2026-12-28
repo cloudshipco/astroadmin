@@ -14,6 +14,7 @@ import {
   formatBlockType,
   newEntryValues,
   reindexItems,
+  collapseBlocks,
 } from './form-generator.js';
 import { resolvePreviewTarget, previewPathToSitePath, componentPreviewPath } from './preview-routes.js';
 import {
@@ -37,6 +38,7 @@ import { liveSiteHref } from './live-url.js';
 import { showEntryProblems, renderPublishProblems, localeToOpen, goToField } from './content-problems.js';
 import { readJson, failureText, ApiResponseError } from './api-response.js';
 import { loadAdminConfig } from './admin-config.js';
+import { showMediaWarnings } from './media-warnings.js';
 import { collectionLabel, singularCollectionLabel } from './collection-label.js';
 
 // Reference fields can appear anywhere a field can — including inside the array item
@@ -191,12 +193,27 @@ function populatePageSelector(collections, i18nInfo = null, staticPages = []) {
     const optgroup = document.createElement('optgroup');
     optgroup.label = collectionLabel(collection.name);
 
+    // A collection that cannot be edited here says why, in place of entries.
+    if (collection.uneditable) {
+      const note = document.createElement('option');
+      note.value = '';
+      note.disabled = true;
+      note.dataset.note = '';
+      note.textContent = collection.uneditable;
+      optgroup.appendChild(note);
+    }
+
     // Add "+ New" option at top of each collection
-    const newOption = document.createElement('option');
-    newOption.value = `new:${collection.name}`;
-    newOption.textContent = `+ New ${singularCollectionLabel(collection.name)}...`;
-    newOption.className = 'new-item-option';
-    optgroup.appendChild(newOption);
+    const { singleton } = collection;
+    if (canAddEntry(collection)) {
+      const newOption = document.createElement('option');
+      newOption.value = `new:${collection.name}`;
+      // One entry is not one of several: "Site settings", not "Site setting".
+      const label = singleton ? collectionLabel(collection.name) : singularCollectionLabel(collection.name);
+      newOption.textContent = `+ New ${label}...`;
+      newOption.className = 'new-item-option';
+      optgroup.appendChild(newOption);
+    }
 
     collection.entries.forEach(slug => {
       const option = document.createElement('option');
@@ -426,9 +443,8 @@ document.getElementById('pageSelector').addEventListener('change', (e) => {
   } else if (value.startsWith('new:')) {
     // Reset dropdown to previous value (don't keep "New..." selected)
     e.target.value = currentCollection && currentSlug ? entryValue(currentCollection, currentSlug) : '';
-    // Open new item modal
     const collectionName = value.slice('new:'.length);
-    openNewItemModal(collectionName);
+    startNewEntry(collectionName);
   } else {
     const entry = splitEntryValue(value);
     if (entry) loadEntry(entry.collection, entry.slug);
@@ -445,6 +461,36 @@ initEntryPicker(document.getElementById('pageSelector'));
 // ============================================
 
 let pendingNewCollection = null;
+
+/**
+ * Whether an entry can be added to a collection here: not where its file
+ * cannot be edited (#85), nor where it holds one entry only and has it (#106).
+ */
+function canAddEntry(collection) {
+  return !collection.uneditable && (!collection.singleton || collection.singleton.canCreate);
+}
+
+/**
+ * Start a new entry of a collection: ask for its name, or, where the schema
+ * fixes the name of the one entry the collection holds, open that entry's form.
+ */
+function startNewEntry(collectionName) {
+  const entryId = allCollections.find(c => c.name === collectionName)?.singleton?.entryId;
+  if (typeof entryId === 'string') {
+    createNewEntry(collectionName, entryId);
+  } else {
+    openNewItemModal(collectionName);
+  }
+}
+
+/**
+ * Show Delete for a saved entry, unless its collection may not lose it (#106;
+ * the server decides which entries, and refuses the request too).
+ */
+function showDeleteButton(collection, slug) {
+  const kept = allCollections.find(c => c.name === collection)?.singleton?.keep.includes(slug) === true;
+  document.getElementById('deleteEntryBtn').style.display = kept ? 'none' : 'inline-block';
+}
 
 function openNewItemModal(collectionName) {
   pendingNewCollection = collectionName;
@@ -721,7 +767,7 @@ async function loadEntry(collection, slug, updateUrl = true) {
   const localeLabel = i18nConfig.enabled && currentLocale ? ` (${currentLocale.toUpperCase()})` : '';
   document.getElementById('editorTitle').textContent = `Editing: ${entryDisplayTitle(collection, slug)}${localeLabel}`;
   document.getElementById('editorForm').innerHTML = '<p class="placeholder-text">Loading...</p>';
-  document.getElementById('deleteEntryBtn').style.display = 'inline-block';
+  showDeleteButton(collection, slug);
 
   // The load context threaded through the async render so a stale response bails.
   const ctx = { collection, slug, locale: currentLocale, myLoad };
@@ -826,6 +872,9 @@ function renderVirtualPagePanel(page) {
     const collectionLinks = page.collections.map(collectionName => {
       const collection = allCollections.find(c => c.name === collectionName);
       const label = collectionLabel(collectionName);
+      if (collection?.uneditable) {
+        return `<p class="virtual-page-no-collections">${escapeHtml(label)}: ${escapeHtml(collection.uneditable)}</p>`;
+      }
       const entryCount = collection?.entries?.length || 0;
 
       return `
@@ -885,7 +934,7 @@ function renderVirtualPagePanel(page) {
  */
 function navigateToCollection(collectionName) {
   const collection = allCollections.find(c => c.name === collectionName);
-  if (!collection) return;
+  if (!collection || collection.uneditable) return;
 
   isVirtualPage = false;
 
@@ -896,8 +945,8 @@ function navigateToCollection(collectionName) {
     syncEntryPickerLabel(document.getElementById('pageSelector'));
     loadEntry(collectionName, firstEntry);
   } else {
-    // No entries - open new entry modal
-    openNewItemModal(collectionName);
+    // No entries - start a new one
+    startNewEntry(collectionName);
   }
 }
 
@@ -1276,14 +1325,7 @@ function reindexReferenceItems(referenceField) {
 
 // Collapse all blocks by default
 function collapseAllBlocks() {
-  const blocks = document.querySelectorAll('.block-item');
-  blocks.forEach(block => {
-    block.classList.add('collapsed');
-    const toggleBtn = block.querySelector('.toggle-block');
-    if (toggleBtn) {
-      toggleBtn.textContent = '+';
-    }
-  });
+  collapseBlocks(document);
 }
 
 // Setup block focus - clicking a block header scrolls to it in the preview
@@ -1552,7 +1594,9 @@ function makeSaver(target) {
       if (!result.success) {
         if (isTargetCurrent()) {
           updateSaveStatus('Error');
-          if (!silent) showNotification('Failed to save: ' + result.error, 'error');
+          // A refusal (409) says why, and no retry will change it.
+          if (response.status === 409) showNotification(result.message, 'error');
+          else if (!silent) showNotification('Failed to save: ' + result.error, 'error');
         }
         if (!(now && retryAfterSendNow())) reportOffScreenFailure();
         return;
@@ -1583,7 +1627,7 @@ function makeSaver(target) {
           document.getElementById('editorTitle').textContent =
             `Editing: ${entryDisplayTitle(target.collection, target.slug)}${localeLabel}`;
           // Saved, so it can be deleted (hidden while it was unsaved).
-          document.getElementById('deleteEntryBtn').style.display = 'inline-block';
+          showDeleteButton(target.collection, target.slug);
           document.getElementById('pageSelector').value = entryValue(target.collection, target.slug);
           syncEntryPickerLabel(document.getElementById('pageSelector'));
           if (i18nConfig.enabled) {
@@ -2134,7 +2178,7 @@ document.getElementById('deleteEntryBtn').addEventListener('click', async () => 
       // Update changes badge
       updateChangesBadge();
     } else {
-      showNotification('Failed to delete: ' + result.error, 'error');
+      showNotification(response.status === 409 ? result.message : 'Failed to delete: ' + result.error, 'error');
       // The delete didn't happen — reinstate a working editor (fresh saver)
       // rather than leaving the disabled one stranded.
       if (loadSeq === delGen) loadEntry(target.collection, target.slug, false);
@@ -2469,6 +2513,7 @@ document.getElementById('publishBtn').addEventListener('click', async () => {
     window.dispatchEvent(new CustomEvent('astroadmin:published'));
 
     showPublishResult(result, { pagePath, preHash, liveUrl });
+    showMediaWarnings(result);
   } catch (error) {
     console.error('Publish failed:', error);
     showNotification(failureText('Failed to publish', error), 'error');

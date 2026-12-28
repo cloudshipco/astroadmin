@@ -128,6 +128,7 @@ await check('the editor shows the server\'s message, not just the error label', 
     showNotification: (text, type) => notifications.push({ text, type }),
     readJson,
     failureText,
+    showMediaWarnings() {},
     console: { log() {}, warn() {}, error() {} },
   };
   new Function(...Object.keys(stubs), handler)(...Object.values(stubs));

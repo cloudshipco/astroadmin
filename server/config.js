@@ -125,6 +125,12 @@ const defaultConfig = {
   // this project is supposed to avoid.
   collectionOrder: ['pages'],
 
+  // Collections that hold exactly one entry (settings, a banner): no second
+  // entry can be added and the one there cannot be deleted. A file()
+  // collection whose schema pins its id (`id: z.literal('site-settings')`)
+  // needs no listing (server/utils/singletons.js).
+  singletons: [],
+
   // Public/production site origin (browser-facing), e.g. https://example.com.
   // Optional. When set, the editor offers a "View live site" link and, after a
   // Publish, polls this origin to detect when the change is actually live

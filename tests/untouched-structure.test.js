@@ -498,8 +498,8 @@ try {
       showEntryProblems(form, { ...validation, issues: [...validation.issues, { ...tagsIssue, path: 'points' }] }, schema);
       const messages = [...form.querySelectorAll('.field-problem')].map((element) => element.textContent);
       form.remove();
-      assert.ok(messages.includes('Needs at least 1 item. Or leave it out: add an item and delete it, and it is saved as not set.'), `${label}: ${JSON.stringify(messages)}`);
-      assert.ok(messages.includes('Needs at least 1 item.'), `${label}: the required list: ${JSON.stringify(messages)}`);
+      assert.ok(messages.includes('Tags needs at least 1 item. Or leave it out: add an item and delete it, and it is saved as not set.'), `${label}: ${JSON.stringify(messages)}`);
+      assert.ok(messages.includes('Points needs at least 1 item.'), `${label}: the required list: ${JSON.stringify(messages)}`);
     }
   });
 } finally {
