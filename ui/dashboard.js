@@ -38,6 +38,7 @@ import { liveSiteHref } from './live-url.js';
 import { showEntryProblems, renderPublishProblems, localeToOpen, goToField } from './content-problems.js';
 import { readJson, failureText, ApiResponseError } from './api-response.js';
 import { loadAdminConfig } from './admin-config.js';
+import { showMediaWarnings } from './media-warnings.js';
 import { collectionLabel, singularCollectionLabel } from './collection-label.js';
 
 // Reference fields can appear anywhere a field can — including inside the array item
@@ -2512,6 +2513,7 @@ document.getElementById('publishBtn').addEventListener('click', async () => {
     window.dispatchEvent(new CustomEvent('astroadmin:published'));
 
     showPublishResult(result, { pagePath, preHash, liveUrl });
+    showMediaWarnings(result);
   } catch (error) {
     console.error('Publish failed:', error);
     showNotification(failureText('Failed to publish', error), 'error');
