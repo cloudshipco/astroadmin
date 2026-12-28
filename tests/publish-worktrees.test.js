@@ -9,7 +9,10 @@
  * 2. A record the admin left behind (its directory under the system
  *    temporary directory, named astroadmin-view-/-rebase-/-check-, gone) is
  *    removed; a record of ours whose directory still exists (another
- *    process's check in progress) is not.
+ *    process's check in progress) is not, unless it is over a day old, in
+ *    the temporary directory or where the publish check works beside the
+ *    checkout (the user's cache directory, the git directory), which nothing
+ *    else sweeps. A folder of another name there is never touched.
  * 3. After a publish, none of the admin's worktrees remain registered.
  * 4. Config that only linked worktrees see and that git cannot read (an
  *    includeIf on the git directory naming a broken file) refuses the
@@ -40,6 +43,8 @@ const writeFile = (root, relativePath, content) => {
   fs.writeFileSync(path.join(root, relativePath), content);
 };
 
+// Not the real home's cache: this test puts old folders in it.
+process.env.XDG_CACHE_HOME = path.join(tempRoot, 'cache');
 const { createGitClient, pushIfAstroAccepts } = await import('../server/api/publish.js');
 
 let passed = 0;
@@ -112,11 +117,29 @@ try {
   const inUse = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'astroadmin-check-')));
   git(checkout, 'worktree', 'add', '-q', '--detach', path.join(inUse, 'worktree'), 'HEAD');
 
-  await check('control: the three records are registered before the publish', async () => {
+  // Abandoned: made two days ago by a process that stopped, still on disk in
+  // each place the admin makes them.
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const inCache = path.join(process.env.XDG_CACHE_HOME, 'astroadmin', 'worktrees');
+  const inGitDirectory = path.join(checkout, '.git', 'astroadmin', 'worktrees');
+  const abandoned = [fs.realpathSync(os.tmpdir()), inCache, inGitDirectory].map((root) => {
+    fs.mkdirSync(root, { recursive: true });
+    const directory = fs.mkdtempSync(path.join(root, 'astroadmin-check-'));
+    git(checkout, 'worktree', 'add', '-q', '--detach', path.join(directory, 'worktree'), 'HEAD');
+    fs.utimesSync(directory, twoDaysAgo, twoDaysAgo);
+    return directory;
+  });
+  const recent = path.join(inCache, 'astroadmin-check-recent');
+  const notOurs = path.join(inCache, 'something-else');
+  for (const directory of [recent, notOurs]) fs.mkdirSync(directory);
+  fs.utimesSync(notOurs, twoDaysAgo, twoDaysAgo);
+
+  await check('control: the records are registered before the publish', async () => {
     assert.ok(recordPointingAt(foreignDir), records().join(', '));
     assert.ok(recordPointingAt(leftover), records().join(', '));
     assert.ok(recordPointingAt(inUse), records().join(', '));
-    assert.equal(records().length, 3, records().join(', '));
+    for (const directory of abandoned) assert.ok(recordPointingAt(directory), `${directory}: ${records().join(', ')}`);
+    assert.equal(records().length, 6, records().join(', '));
   });
 
   developerPushes('developer');
@@ -140,6 +163,14 @@ try {
   await check("a worktree of the admin's still on disk is left alone (another process may be using it)", async () => {
     assert.ok(fs.existsSync(path.join(inUse, 'worktree', 'a.md')));
     assert.ok(recordPointingAt(inUse), records().join(', '));
+  });
+
+  await check('worktrees of the admin\'s abandoned over a day ago are removed, with their records, and nothing else is', async () => {
+    for (const directory of abandoned) {
+      assert.equal(fs.existsSync(directory), false, `still there: ${directory}`);
+      assert.equal(recordPointingAt(directory), undefined, records().join(', '));
+    }
+    assert.deepEqual(fs.readdirSync(inCache).sort(), ['astroadmin-check-recent', 'something-else']);
   });
 
   await check('none of the worktrees the publish added is still registered', async () => {

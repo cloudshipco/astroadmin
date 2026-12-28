@@ -19,6 +19,7 @@ import {
   commitInCheckout,
   createGitClient,
   commitConfiguredPaths,
+  hasConfiguredChanges,
 } from './publish.js';
 import { getAllowedGitPaths } from '../utils/git-paths.js';
 import { withCheckoutWrite } from '../utils/checkout-lock.js';
@@ -365,7 +366,7 @@ router.post('/commit', async (req, res) => {
     // A local commit is harmless; pushing it is publishing, so it is checked
     // (and rebased onto the upstream first, inside pushIfAstroAccepts).
     const outcome = await withGitLock(() => (fullConfig.git.autoPush
-      ? pushIfAstroAccepts(fullConfig, git, { commit, onlyIfCommitted: true })
+      ? pushIfAstroAccepts(fullConfig, git, { commit, onlyIfCommitted: true, hasChanges: () => hasConfiguredChanges(fullConfig, git) })
       : commitInCheckout(git, commit)));
     const result = outcome.commitResult;
 
@@ -398,6 +399,7 @@ router.post('/commit', async (req, res) => {
         hash: result.commit,
         summary: result.summary,
       },
+      mediaWarnings: outcome.mediaWarnings,
       message: 'Changes committed successfully',
     });
   } catch (error) {

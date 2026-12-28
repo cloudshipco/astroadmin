@@ -34,7 +34,7 @@ import path from 'path';
 import { ASTRO_NOT_INSTALLED_MESSAGE, DEFAULT_BUILD_ARGS, defaultAstroCommand } from './astro-bin.js';
 import { buildProblems, describeRefusedEntries } from './build-failure.js';
 import { runGit } from './git-exec.js';
-import { makeWorktreeDir, removeOwnStaleWorktrees, removeWorktree, worktreeAdminDir } from './throwaway-worktree.js';
+import { checkWorktreeRoot, makeWorktreeDir, removeOwnStaleWorktrees, removeWorktree, worktreeAdminDir } from './throwaway-worktree.js';
 
 const DEFAULT_CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
@@ -68,157 +68,22 @@ async function exists(target) {
 }
 
 /**
- * The directories under `dir` (itself included) that hold an .astro file
- * somewhere below them. Symbolic links are not followed.
- * @param {string} dir
- * @param {Set<string>} [found]
- * @returns {Set<string>}
- */
-function directoriesHoldingAstroFiles(dir, found = new Set()) {
-  let holds = false;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const entryPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (directoriesHoldingAstroFiles(entryPath, found).has(entryPath)) holds = true;
-    } else if (entry.isFile() && entry.name.endsWith('.astro')) {
-      holds = true;
-    }
-  }
-  if (holds) found.add(dir);
-  return found;
-}
-
-/**
- * Link `source` at `target`, except along the way to an .astro file, which is
- * copied into real directories (whose other entries are links again).
- * @param {string} source
- * @param {string} target
- * @param {Set<string>} astroDirectories - from directoriesHoldingAstroFiles
- * @param {string|null} [mirrorRoot] - a directory `target`'s tree mirrors at
- *   the same relative place: a relative link in `source` that stays inside
- *   it is kept relative, so it reaches the mirror's copy (pnpm links a
- *   package's dependencies to their store directories this way)
- */
-function linkOrMirror(source, target, astroDirectories, mirrorRoot = null) {
-  const stat = fs.lstatSync(source);
-  if (astroDirectories.has(source)) {
-    fs.mkdirSync(target);
-    for (const entry of fs.readdirSync(source)) {
-      linkOrMirror(path.join(source, entry), path.join(target, entry), astroDirectories, mirrorRoot);
-    }
-  } else if (source.endsWith('.astro') && stat.isFile()) {
-    fs.copyFileSync(source, target);
-  } else if (mirrorRoot && stat.isSymbolicLink() && !path.isAbsolute(fs.readlinkSync(source))
-    && isInside(mirrorRoot, path.resolve(path.dirname(source), fs.readlinkSync(source)))) {
-    fs.symlinkSync(fs.readlinkSync(source), target);
-  } else {
-    fs.symlinkSync(source, target);
-  }
-}
-
-/** Whether `candidate` is `dir` or below it (both absolute). */
-function isInside(dir, candidate) {
-  const relative = path.relative(dir, candidate);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
-}
-
-/**
  * Give one worktree directory a node_modules that links each package to the
  * live checkout's, so nothing is installed. Dot-directories other than .bin are
  * left out: Astro writes its data store to node_modules/.astro (its default
  * cacheDir) and Vite its caches beside it, and sharing them would let the check
- * overwrite the running preview's.
+ * overwrite the running preview's. (pnpm's .pnpm store is one of them: its
+ * packages are reached through the links, at their real place.)
  *
- * A package's .astro files are COPIED (with real directories down to them, and
- * links for everything else in those directories), so they sit inside the
- * worktree (#89). Vite names a linked module by its real path, which would be
- * in the live checkout, outside the check's root. Astro keys a component's
- * compile metadata by that name but looks it up for the component's <style>
- * and <script> sub-modules through normalizeFilename, which joins an absolute
- * path sharing no directory with the root onto the root as if it were
- * root-relative; the lookup misses and the build fails ("No cached compile
- * metadata found"). Only .astro files are copied: the JavaScript stays linked,
- * so every package still has one instance.
- *
- * A package that is itself a link (pnpm: node_modules/<name> points into the
- * node_modules/.pnpm store) is followed to its real directory. One into a
- * store (a dot-directory of this node_modules) points at the same place in
- * the worktree's copy of that store, which is mirrored as a whole: real
- * directories down to every .astro file of every store package (a
- * dependency reached only from another store package ships components too),
- * links for the rest, and the store's relative links kept relative so a
- * package's dependencies beside it resolve to the copy.
+ * Packages are therefore built from the live checkout's files, whose paths
+ * Astro can only use when the worktree shares a top directory with the
+ * checkout: checkWorktreeRoot (throwaway-worktree.js).
  */
-async function linkNodeModules(sourceDir, targetDir) {
+function linkNodeModules(sourceDir, targetDir) {
   fs.mkdirSync(targetDir, { recursive: true });
-  const realSourceDir = fs.realpathSync(sourceDir);
-  // Dot-directories of this node_modules that top-level packages link into
-  // (pnpm's .pnpm store); the other dot-directories are left out (above).
-  const stores = new Set();
-
-  const linkPackage = (source, target) => {
-    const stat = fs.lstatSync(source);
-    if (stat.isDirectory()) {
-      linkOrMirror(source, target, directoriesHoldingAstroFiles(source));
-      return;
-    }
-    const real = stat.isSymbolicLink() ? realDirectoryOrNull(source) : null;
-    const inside = real ? path.relative(realSourceDir, real) : '';
-    if (real && isInside(realSourceDir, real) && inside.split(path.sep)[0].startsWith('.')) {
-      // Into a store: the link points at the same place in the worktree's
-      // copy of the store, so its dependencies (pnpm puts them beside it,
-      // linked relatively) are found where the store's copy has them.
-      stores.add(path.join(realSourceDir, inside.split(path.sep)[0]));
-      fs.symlinkSync(path.join(targetDir, inside), target);
-      return;
-    }
-    const astroDirectories = real ? directoriesHoldingAstroFiles(real) : new Set();
-    if (astroDirectories.size === 0) {
-      fs.symlinkSync(source, target);
-      return;
-    }
-    if (isInside(realSourceDir, real)) {
-      // A link to another package of this node_modules, which is linked or
-      // mirrored at the same place.
-      fs.symlinkSync(path.join(targetDir, inside), target);
-      return;
-    }
-    // Elsewhere: mirrored in the link's place.
-    linkOrMirror(real, target, astroDirectories);
-  };
-
   for (const entry of fs.readdirSync(sourceDir)) {
     if (entry.startsWith('.') && entry !== '.bin') continue;
-    const source = path.join(sourceDir, entry);
-    const target = path.join(targetDir, entry);
-    const stat = fs.lstatSync(source);
-    if (entry.startsWith('@') && stat.isDirectory()) {
-      // A scope: its members are packages, linked or real, one by one.
-      fs.mkdirSync(target);
-      for (const member of fs.readdirSync(source)) linkPackage(path.join(source, member), path.join(target, member));
-    } else {
-      linkPackage(source, target);
-    }
-  }
-
-  // Each store a top-level package links into is copied as links: every
-  // directory on the way to an .astro file in ANY of its packages is real (a
-  // package reached only from another store package, as its dependency, can
-  // ship components too), everything else links to the live store, and the
-  // store's own relative links stay relative, so they reach the copy. The
-  // live store is never written. A store with no .astro file is one link.
-  for (const storeRoot of stores) {
-    linkOrMirror(storeRoot, path.join(targetDir, path.basename(storeRoot)), directoriesHoldingAstroFiles(storeRoot), realSourceDir);
-  }
-}
-
-/** The real path of a link to a directory, or null. */
-function realDirectoryOrNull(link) {
-  try {
-    const real = fs.realpathSync(link);
-    return fs.statSync(real).isDirectory() ? real : null;
-  } catch {
-    return null;
+    fs.symlinkSync(path.join(sourceDir, entry), path.join(targetDir, entry));
   }
 }
 
@@ -268,6 +133,11 @@ async function git(cwd, args) {
   return stdout.trim();
 }
 
+/** The repository's git directory (for a linked worktree, the main one's), absolute. */
+function gitCommonDir(cwd) {
+  return git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+}
+
 /**
  * Astro's image cache, kept between checks.
  *
@@ -292,7 +162,7 @@ async function git(cwd, args) {
 /** Where the kept cache and the worktree's cache are, or null (the check builds cold). */
 async function imageCachePaths(projectRoot, siteSubdir, siteDir) {
   try {
-    const commonDir = await git(projectRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    const commonDir = await gitCommonDir(projectRoot);
     // One flat name per site directory: nesting by path would put a site in a
     // subdirectory named "assets" inside the root site's cache.
     const site = siteSubdir ? `site-${encodeURIComponent(siteSubdir)}` : 'root';
@@ -603,7 +473,7 @@ export async function checkHeadWithAstro(fullConfig, { onBuilt } = {}) {
     const { realRepoTop, siteSubdir } = await locateSite(projectRoot);
 
     await removeOwnStaleWorktrees(runInCheckout);
-    worktree = makeWorktreeDir('astroadmin-check');
+    worktree = makeWorktreeDir('astroadmin-check', checkWorktreeRoot(await gitCommonDir(projectRoot), realRepoTop));
     tempDir = worktree.tempDir;
     const { worktreeDir } = worktree;
     // Checked out by git run IN the worktree, whose overrides are read as a
@@ -633,7 +503,7 @@ export async function checkHeadWithAstro(fullConfig, { onBuilt } = {}) {
       if (workspaceLink) {
         return fail(`This site depends on a workspace package (${workspaceLink}) inside its own repository, which the publish check does not support, so nothing was pushed.`);
       }
-      await linkNodeModules(liveNodeModules, path.join(worktreeDir, relativeDir, 'node_modules'));
+      linkNodeModules(liveNodeModules, path.join(worktreeDir, relativeDir, 'node_modules'));
     }
     await copyEnvFiles(projectRoot, siteDir);
 

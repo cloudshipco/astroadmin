@@ -11,6 +11,8 @@
  * reflog is gone; each then fell back to the merge-base and replayed the
  * removed commit, and the push put it back.
  *
+ * Nor does naming the same remote another way in between lose it (#101).
+ *
  * Each scenario: the checkout publishes a commit (the mistake); a
  * developer force-pushes it away and pushes their own work; the editor
  * commits and publishes again. The remote must have the developer's and
@@ -78,7 +80,7 @@ async function publishNothingNew(checkout) {
   return pushIfAstroAccepts(fullConfig, createGitClient(fullConfig), { commit: async () => null });
 }
 
-async function scenario(name, configure) {
+async function scenario(name, configure, changeRemote = () => {}) {
   const root = fs.mkdtempSync(path.join(tempRoot, 'scenario-'));
   const remote = path.join(root, 'remote.git');
   const checkout = path.join(root, 'checkout');
@@ -107,6 +109,7 @@ async function scenario(name, configure) {
     git(developer, 'commit', '-qm', 'developer');
     git(developer, 'push', '-q', '--force', 'origin', 'main');
 
+    await changeRemote({ checkout, remote });
     const edit = await publish(checkout, 'edit.md');
     assert.equal(edit.pushed, true, `the edit was published: ${JSON.stringify(edit)}`);
     assert.ok(has(remote, 'main:edit.md'), "the editor's commit is on the remote");
@@ -322,6 +325,13 @@ try {
   await scenario("the remote's fetch refspec does not map the branch", ({ checkout }) => {
     git(checkout, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other');
   });
+  // The same remote, named another way since the mistake was published (#101).
+  const useName = ({ checkout }) => git(checkout, 'config', 'branch.main.remote', 'origin');
+  const unmapped = ({ checkout }) => git(checkout, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other');
+  await scenario('branch.main.remote changed from the name to its URL', () => {}, urlRemote);
+  await scenario('branch.main.remote changed from the URL to its name', urlRemote, useName);
+  await scenario("the named remote's URL rewritten, with no tracking ref", unmapped,
+    ({ checkout, remote }) => git(checkout, 'remote', 'set-url', 'origin', `file://${remote}`));
   await scenario('no reflog is kept', ({ checkout }) => {
     git(checkout, 'config', 'core.logAllRefUpdates', 'false');
     git(checkout, 'reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all');

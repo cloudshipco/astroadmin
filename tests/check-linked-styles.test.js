@@ -1,6 +1,7 @@
 /**
  * The publish check builds a site whose installed packages ship .astro
- * components with a <style> or a bundled <script> (#89).
+ * components with a <style> or a bundled <script> (#89), imported directly or
+ * re-exported from a package's JavaScript (#92).
  *
  * The check's worktree gets a node_modules of links to the live checkout's
  * packages. Vite resolves a module through a link to its REAL path, so a
@@ -12,7 +13,9 @@
  * and joins it onto the root. The lookup misses and the build fails with
  * "No cached compile metadata found". A checkout that happens to share a top
  * directory with the temp directory (on macOS, a checkout under /tmp and
- * TMPDIR under /var both live in /private) builds, which hid it.
+ * TMPDIR under /var both live in /private) builds, which hid it. So the
+ * check makes its worktree in a directory that shares the checkout's top
+ * directory (checkWorktreeRoot, server/utils/throwaway-worktree.js).
  *
  * The layout here makes the shared ancestor impossible: the site lives in
  * the system temp directory and the check's temp directory (TMPDIR) under
@@ -25,12 +28,19 @@
  * link into `node_modules/.pnpm/pnpm-widget@1.0.0/node_modules/`, where its
  * own dependency `pnpm-dep` sits beside it (reachable from nowhere else)
  * and ships a styled component of its own (`Dep.astro`, used by the
- * widget), which the check must mirror too.
+ * widget). `barrel` re-exports its own component from its JavaScript, and
+ * `barrel-of-others` (in the store) one of `pnpm-dep`'s, shipping none.
  * The check must pass, the built page must carry the components' markup,
  * CSS and script (so the build really used them), and the live packages,
  * the store and node_modules' own entries must be left as they were.
  *
- *   bun tests/check-linked-styles.test.js     (~2 s)
+ * Where: the git directory, when neither TMPDIR nor the user's cache
+ * directory shares a top directory with the site; the cache directory when
+ * it does (then with the git directory kept elsewhere too), where, being
+ * outside the checkout, a tsconfig.json missing from the commit is not found
+ * in the checkout above. Nothing is left in either.
+ *
+ *   bun tests/check-linked-styles.test.js     (~8 s)
  */
 
 import assert from 'assert';
@@ -57,6 +67,10 @@ const PNPM_COLOUR_BUILT = '#2c3742';
 const PNPM_DEP_MARKER = 'from-the-pnpm-dependency';
 const PNPM_DEP_COLOUR = 'rgb(1, 2, 3)';
 const PNPM_DEP_COLOUR_BUILT = '#010203';
+const BARREL_COLOUR = 'rgb(4, 5, 6)';
+const BARREL_COLOUR_BUILT = '#040506';
+const OTHER_COLOUR = 'rgb(7, 8, 9)';
+const OTHER_COLOUR_BUILT = '#070809';
 
 function git(cwd, ...args) {
   return execFileSync('/usr/bin/git', args, { cwd, encoding: 'utf-8' }).trim();
@@ -159,28 +173,49 @@ import Dep from 'pnpm-dep/Dep.astro';
 </style>
 `);
   const pnpmDepDir = path.join(pnpmStore, 'pnpm-dep@1.0.0', 'node_modules', 'pnpm-dep');
-  writeFile(pnpmDepDir, 'package.json', JSON.stringify({ name: 'pnpm-dep', version: '1.0.0', type: 'module', exports: { '.': './index.js', './Dep.astro': './Dep.astro' } }));
+  writeFile(pnpmDepDir, 'package.json', JSON.stringify({ name: 'pnpm-dep', version: '1.0.0', type: 'module', exports: { '.': './index.js', './Dep.astro': './Dep.astro', './Other.astro': './Other.astro' } }));
   // A styled component in the dependency too: reachable only through the
   // store, never from a top-level link.
   writeFile(pnpmDepDir, 'Dep.astro', `<span class="dep-astro">dep</span>\n<style>.dep-astro { color: ${PNPM_DEP_COLOUR}; }</style>\n`);
+  writeFile(pnpmDepDir, 'Other.astro', `<span class="other-astro">other</span>\n<style>.other-astro { color: ${OTHER_COLOUR}; }</style>\n`);
   writeFile(pnpmDepDir, 'index.js', `export const greeting = '${PNPM_DEP_MARKER}';\n`);
   // As pnpm links them: relative links, the dependency reachable only from beside the package.
   fs.symlinkSync('../../pnpm-dep@1.0.0/node_modules/pnpm-dep', path.join(pnpmStore, 'pnpm-widget@1.0.0', 'node_modules', 'pnpm-dep'));
   fs.symlinkSync('.pnpm/pnpm-widget@1.0.0/node_modules/pnpm-widget', path.join(siteDir, 'node_modules', 'pnpm-widget'));
 
+  // Components reached through a package's JavaScript (#92): `barrel`
+  // re-exports its own component, and `barrel-of-others` ships no .astro
+  // file at all and re-exports one of a package beside it in the store.
+  const barrelDir = path.join(siteDir, 'node_modules', 'barrel');
+  writeFile(barrelDir, 'package.json', JSON.stringify({ name: 'barrel', version: '1.0.0', type: 'module', exports: { '.': './index.js' } }));
+  writeFile(barrelDir, 'index.js', "export * from './src/components.js';\n");
+  writeFile(barrelDir, 'src/components.js', "export { default as Barrel } from './Barrel.astro';\n");
+  writeFile(barrelDir, 'src/Barrel.astro', `<span class="barrel">barrel</span>\n<style>.barrel { color: ${BARREL_COLOUR}; }</style>\n`);
+  const othersDir = path.join(pnpmStore, 'barrel-of-others@1.0.0', 'node_modules', 'barrel-of-others');
+  writeFile(othersDir, 'package.json', JSON.stringify({ name: 'barrel-of-others', version: '1.0.0', type: 'module', exports: { '.': './index.js' } }));
+  writeFile(othersDir, 'index.js', "export { default as Other } from 'pnpm-dep/Other.astro';\n");
+  fs.symlinkSync('../../pnpm-dep@1.0.0/node_modules/pnpm-dep', path.join(pnpmStore, 'barrel-of-others@1.0.0', 'node_modules', 'pnpm-dep'));
+  fs.symlinkSync('.pnpm/barrel-of-others@1.0.0/node_modules/barrel-of-others', path.join(siteDir, 'node_modules', 'barrel-of-others'));
+
   writeFile(siteDir, 'package.json', JSON.stringify({ type: 'module' }));
-  writeFile(siteDir, 'astro.config.mjs', 'export default {};\n');
+  // noExternal: Astro compiles these packages' .astro files rather than
+  // leave their JavaScript for Node to import.
+  writeFile(siteDir, 'astro.config.mjs', "export default { vite: { resolve: { noExternal: ['barrel', 'barrel-of-others', 'pnpm-dep'] } } };\n");
   writeFile(siteDir, '.gitignore', 'node_modules\n.astro\ndist\n');
   writeFile(siteDir, 'public/images/loop.webm', fs.readFileSync(path.join(repoRoot, 'tests/fixtures/video/clip.webm')));
   writeFile(siteDir, 'src/pages/index.astro', `---
 import CmsVideo from 'astroadmin/components/CmsVideo.astro';
 import Widget from 'widgets/Widget.astro';
 import PnpmWidget from 'pnpm-widget/PnpmWidget.astro';
+import { Barrel } from 'barrel';
+import { Other } from 'barrel-of-others';
 ---
 <html><body>
 <CmsVideo src="/images/loop.webm" id="loop" />
 <Widget label="hello" />
 <PnpmWidget />
+<Barrel />
+<Other />
 </body></html>
 `);
   git(siteDir, 'init', '-q', '-b', 'main');
@@ -191,7 +226,7 @@ import PnpmWidget from 'pnpm-widget/PnpmWidget.astro';
 
   const liveStore = path.join(siteDir, 'node_modules', '.astro');
   const livePackages = () => [
-    treeDigest(astroadminDir), treeDigest(widgetsDir), treeDigest(pnpmStore),
+    treeDigest(astroadminDir), treeDigest(widgetsDir), treeDigest(barrelDir), treeDigest(pnpmStore),
     treeDigest(path.join(siteDir, 'node_modules'), { depth: 1 }),
     fs.existsSync(liveStore) ? treeDigest(liveStore) : 'no data store',
   ].join('\n');
@@ -199,14 +234,25 @@ import PnpmWidget from 'pnpm-widget/PnpmWidget.astro';
 
   process.env.ASTROADMIN_PROJECT_ROOT = siteDir;
   process.env.TMPDIR = checkTmpDir;
+  // Under another top directory than the site, like the temp directory.
+  process.env.XDG_CACHE_HOME = path.join(checkTmpDir, 'cache');
   assert.strictEqual(fs.realpathSync(os.tmpdir()), checkTmpDir, 'os.tmpdir() follows TMPDIR');
   const { checkHeadWithAstro } = await import('../server/utils/astro-check.js');
 
   let built = '';
-  const result = await checkHeadWithAstro(
-    { paths: { projectRoot: siteDir }, build: {} },
-    { onBuilt: async ({ siteDir: checkSiteDir }) => { built = readBuilt(path.join(checkSiteDir, 'dist')); } },
-  );
+  let builtIn = '';
+  const checkSite = () => {
+    built = '';
+    builtIn = '';
+    return checkHeadWithAstro(
+      { paths: { projectRoot: siteDir }, build: {} },
+      { onBuilt: async ({ siteDir: checkSiteDir }) => {
+        builtIn = fs.realpathSync(checkSiteDir);
+        built = readBuilt(path.join(checkSiteDir, 'dist'));
+      } },
+    );
+  };
+  const result = await checkSite();
 
   await check('the check builds a site whose packages ship components with <style> and <script>', () => {
     assert.strictEqual(result.success, true, `the check failed:\n${String(result.rawOutput).slice(-3000)}`);
@@ -236,12 +282,62 @@ import PnpmWidget from 'pnpm-widget/PnpmWidget.astro';
     assert.strictEqual(rule[1], PNPM_DEP_COLOUR_BUILT);
   });
 
+  await check("components re-exported from a package's JavaScript built, its own and another package's (#92)", () => {
+    for (const [name, text, colour] of [['barrel', 'barrel', BARREL_COLOUR_BUILT], ['other-astro', 'other', OTHER_COLOUR_BUILT]]) {
+      assert.match(built, new RegExp(`<span class="${name}[^"]*"[^>]*>${text}</span>`), `${name} rendered`);
+      const rule = built.match(new RegExp(`\\.${name}\\[data-astro-cid-[a-z0-9]+\\]\\{color:([^}]+)\\}`));
+      assert.ok(rule, `${name}'s <style> is in the build`);
+      assert.strictEqual(rule[1], colour);
+    }
+  });
+
   await check('the live packages (and the store) are left as they were', () => {
     assert.strictEqual(livePackages(), livePackagesBefore);
   });
 
-  await check("the check's temp directory is removed", () => {
-    assert.deepStrictEqual(fs.readdirSync(checkTmpDir), []);
+  await check('it was built in the git directory, and nothing is left there or in the temp directory', () => {
+    const inGitDirectory = path.join(siteDir, '.git', 'astroadmin', 'worktrees');
+    assert.ok(builtIn.startsWith(inGitDirectory + path.sep), builtIn);
+    assert.deepStrictEqual(fs.readdirSync(inGitDirectory), []);
+    // (bun, running the build, may keep a cache of its own under XDG_CACHE_HOME.)
+    assert.deepStrictEqual(fs.readdirSync(checkTmpDir).filter((name) => name !== 'cache'), []);
+    assert.ok(!fs.existsSync(path.join(checkTmpDir, 'cache', 'astroadmin')), 'a cache directory that would not help is not made');
+    assert.strictEqual(git(siteDir, 'status', '--porcelain'), '');
+    assert.strictEqual(git(siteDir, 'worktree', 'list', '--porcelain').match(/^worktree /gm).length, 1);
+  });
+
+  // The user's cache directory shares the site's top directory; the git
+  // directory now does not.
+  process.env.XDG_CACHE_HOME = path.join(workDir, 'cache');
+  const inCache = path.join(workDir, 'cache', 'astroadmin', 'worktrees');
+  git(siteDir, 'init', '-q', '--separate-git-dir', path.join(checkTmpDir, 'site.git'));
+  await check('with the git directory elsewhere, the cache directory is used and the components build', async () => {
+    const inCacheResult = await checkSite();
+    assert.strictEqual(inCacheResult.success, true, String(inCacheResult.rawOutput).slice(-3000));
+    assert.ok(builtIn.startsWith(inCache + path.sep), builtIn);
+    assert.ok(built.includes(BARREL_COLOUR_BUILT) && built.includes(PNPM_DEP_COLOUR_BUILT), 'the components are in the build');
+    assert.deepStrictEqual(fs.readdirSync(inCache), []);
+  });
+
+  await check('a tsconfig.json the commit does not have is not found in the live checkout', async () => {
+    // Builds only under that tsconfig.
+    writeFile(siteDir, 'src/decorated.ts', `function mark(target: any, key: string) {}
+export class Decorated { @mark value = 1 }
+`);
+    writeFile(siteDir, 'src/pages/decorated.astro', `---
+import { Decorated } from '../decorated.ts';
+---
+<p class="decorated">{new Decorated().value}</p>
+`);
+    const tsconfig = JSON.stringify({ compilerOptions: { experimentalDecorators: true } });
+    git(siteDir, 'add', '-A');
+    git(siteDir, 'commit', '-q', '-m', 'decorated');
+    writeFile(siteDir, 'tsconfig.json', tsconfig);
+    assert.strictEqual((await checkSite()).success, false, 'the commit alone does not build');
+    git(siteDir, 'add', 'tsconfig.json');
+    git(siteDir, 'commit', '-q', '-m', 'its tsconfig');
+    const control = await checkSite();
+    assert.strictEqual(control.success, true, `control: with it committed, it builds: ${String(control.rawOutput).slice(-2000)}`);
   });
 
   console.log(`\n✅ check-linked-styles: ${passed} passed`);

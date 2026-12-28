@@ -31,7 +31,7 @@ import { cleanChangedMedia } from '../utils/clean-changed-media.js';
 import { filterDriverInUse } from '../utils/filter-attributes.js';
 import { getAllowedGitPaths } from '../utils/git-paths.js';
 import { makeWorktreeDir, removeOwnStaleWorktrees, removeWorktree, worktreeAdminDir } from '../utils/throwaway-worktree.js';
-import { FETCH_PROGRAMS, GIT_PASSED_ENVIRONMENT, NO_DIFF_PROGRAMS, PUSH_PROGRAMS, SIMPLE_GIT_UNSAFE, gitEnvironment, hardenedConfig } from '../utils/git-exec.js';
+import { FETCH_PROGRAMS, GIT_PASSED_ENVIRONMENT, NO_DIFF_PROGRAMS, PUSH_PROGRAMS, SIMPLE_GIT_UNSAFE, STATUS_OPTIONS, gitEnvironment, hardenedConfig } from '../utils/git-exec.js';
 
 const router = express.Router();
 // (Helpers are exported for reuse by api/git.js — keep one definition.)
@@ -111,7 +111,9 @@ export function withGitLock(task) {
  *
  * `commit` (optional) stages and commits, returning git's commit result or
  * null when there was nothing to commit; with `onlyIfCommitted`, nothing is
- * rebased, checked or pushed after a null. The commit and the rebase run in
+ * rebased, checked or pushed after a null. `hasChanges` (optional) is asked
+ * before the remote is looked at: a false answers "nothing to commit" at
+ * once, rather than refuse a remote nothing would be pushed to (#98). The commit and the rebase run in
  * ONE exclusive checkout hold (commitInCheckout): the editor's saves are
  * unstaged edits until committed (#57), so saves wait rather than land in
  * between or while the checkout moves. The rebase itself runs in a throwaway
@@ -135,14 +137,15 @@ export function withGitLock(task) {
  * `commitResult.commit` is the commit's hash after the rebase.
  * @param {object} fullConfig
  * @param {import('simple-git').SimpleGit} git
- * @param {{commit?: () => Promise<object|null>, onlyIfCommitted?: boolean}} [options]
+ * @param {{commit?: () => Promise<object|null>, onlyIfCommitted?: boolean, hasChanges?: () => Promise<boolean>}} [options]
  * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, commitResult: object|null, mediaWarnings: import('../utils/clean-changed-media.js').MediaWarning[], pushed: boolean, pushError: string|null, check: import('../utils/astro-check.js').AstroCheckResult|null}>}
  */
-export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyIfCommitted = false } = {}) {
+export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyIfCommitted = false, hasChanges = null } = {}) {
   const outcome = { blocked: false, blockedReason: null, conflict: false, localChanges: false, commitResult: null, mediaWarnings: [], pushed: false, pushError: null, check: null };
   const prepared = await commitInCheckout(git, commit, {
     rebase: (commitResult) => !(onlyIfCommitted && !commitResult),
     pushes: true,
+    hasChanges,
   });
   outcome.blocked = prepared.blocked;
   outcome.blockedReason = prepared.blockedReason;
@@ -186,10 +189,11 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
  * filter, commit
  * (when `commit` is given) and, when `rebase(commitResult)` says so, rebase
  * onto the upstream. `ready` means go on to check and push. Also the commit
- * route's path when it does not push.
+ * route's path when it does not push. With
+ * `hasChanges`, a false from it ends there with no commit.
  * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, ready: boolean, commitResult: object|null, mediaWarnings: import('../utils/clean-changed-media.js').MediaWarning[], upstream: {remote: string, ref: string}|null}>}
  */
-export function commitInCheckout(git, commit, { rebase = () => false, pushes = false } = {}) {
+export function commitInCheckout(git, commit, { rebase = () => false, pushes = false, hasChanges = null } = {}) {
   return withCheckoutExclusive(async () => {
     const prepared = { blocked: false, blockedReason: null, conflict: false, localChanges: false, ready: false, commitResult: null, mediaWarnings: [], upstream: null };
     // First, before any git command that could look inside one: a
@@ -234,6 +238,7 @@ export function commitInCheckout(git, commit, { rebase = () => false, pushes = f
       prepared.blockedReason = 'filter';
       return prepared;
     }
+    if (hasChanges && !(await hasChanges())) return prepared;
     if (pushes && await pushesElsewhere(git)) {
       prepared.blocked = true;
       prepared.blockedReason = 'remote';
@@ -446,7 +451,9 @@ async function rebaseOntoUpstream(git, upstream, headBeforeCommit) {
 async function pushesElsewhere(git) {
   const upstream = await findUpstream(git);
   if (!upstream) return false;
-  const named = (await git.raw(['config', '--get', `remote.${upstream.remote}.url`]).catch(() => '')).trim() !== '';
+  // No catch on these reads: a key that is not set resolves as '' (git exits
+  // 1 and prints nothing), so a rejection is a config git could not read.
+  const named = (await git.raw(['config', '--get', `remote.${upstream.remote}.url`])).trim() !== '';
   let fetchUrl;
   let pushUrls;
   if (named) {
@@ -455,7 +462,7 @@ async function pushesElsewhere(git) {
   } else {
     // branch.<b>.remote is a URL: only pushInsteadOf can send it elsewhere.
     fetchUrl = (await git.raw(['ls-remote', '--get-url', upstream.remote])).trim();
-    const prefixes = (await git.raw(['config', '--get-regexp', '^url\\..*\\.pushinsteadof$']).catch(() => ''))
+    const prefixes = (await git.raw(['config', '--get-regexp', '^url\\..*\\.pushinsteadof$']))
       .split('\n').filter(Boolean).map((line) => line.slice(line.indexOf(' ') + 1));
     pushUrls = prefixes.some((prefix) => upstream.remote.startsWith(prefix)) ? ['(rewritten by pushInsteadOf)'] : [fetchUrl];
   }
@@ -465,9 +472,13 @@ async function pushesElsewhere(git) {
   return true;
 }
 
-/** HEAD's commit, or '' on an unborn branch. */
+/**
+ * HEAD's commit, or '' on an unborn branch (`--quiet`: exit 1, nothing
+ * printed, which simple-git resolves). Any other failure throws: read as
+ * "unborn", it would skip the filter view and forget the rebase's base.
+ */
 async function headCommit(git) {
-  return (await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(() => '')).trim();
+  return (await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).trim();
 }
 
 /** Files whose staged version differs from both HEAD and the working tree. */
@@ -492,32 +503,49 @@ async function isAncestor(git, ancestor, descendant) {
 
 /**
  * Where the admin records the last value it saw the upstream branch have
- * (fetched, or pushed by it): one ref per remote and branch, named by a
- * digest since the remote can be a URL.
+ * (fetched, or pushed by it): refs named by a digest, since the remote can
+ * be a URL. Two per remote and branch, always written together: one by the
+ * remote as the branch's config has it, one by the URL it is fetched from.
+ * So the value is still found when the branch changes from a remote's name
+ * to its URL or back (#101), and when a named remote's URL is rewritten
+ * (another protocol, a new token).
+ * @param {import('simple-git').SimpleGit} git
  * @param {{remote: string, ref: string}} upstream
+ * @returns {Promise<string[]>}
  */
-function upstreamRecordRef(upstream) {
-  const digest = crypto.createHash('sha256').update(`${upstream.remote}\0${upstream.ref}`).digest('hex').slice(0, 32);
-  return `refs/astroadmin/upstream/${digest}`;
+async function upstreamRecordRefs(git, upstream) {
+  // Prints the URL (insteadOf applied) and contacts nothing.
+  const fetchUrl = (await git.raw(['ls-remote', '--get-url', upstream.remote])).trim();
+  return [...new Set([upstream.remote, fetchUrl])].map((remote) => {
+    const digest = crypto.createHash('sha256').update(`${remote}\0${upstream.ref}`).digest('hex').slice(0, 32);
+    return `refs/astroadmin/upstream/${digest}`;
+  });
 }
 
 /** Record that the upstream branch was seen at `commit`. Best effort. */
 async function recordUpstream(git, upstream, commit) {
-  await git.raw(['update-ref', '--no-deref', upstreamRecordRef(upstream), commit])
-    .catch((error) => console.log('Could not record the upstream commit:', error.message));
+  try {
+    for (const refName of await upstreamRecordRefs(git, upstream)) {
+      await git.raw(['update-ref', '--no-deref', refName, commit]);
+    }
+  } catch (error) {
+    console.log('Could not record the upstream commit:', error.message);
+  }
 }
 
 /**
  * Commits the upstream branch is known to have pointed at, read before a
- * fetch: the admin's own record (upstreamRecordRef, kept whatever the
+ * fetch: the admin's own record (upstreamRecordRefs, kept whatever the
  * remote's configuration) and the branch's remote-tracking ref, when it has
  * one (a person's `git fetch` or `git pull` moves it).
  * @returns {Promise<string[]>}
  */
 async function knownUpstreamValues(git, upstream) {
   const values = [];
-  const recorded = await plainRefCommit(git, upstreamRecordRef(upstream));
-  if (recorded) values.push(recorded);
+  for (const refName of await upstreamRecordRefs(git, upstream)) {
+    const recorded = await plainRefCommit(git, refName);
+    if (recorded) values.push(recorded);
+  }
   const trackingRef = (await git.raw(['rev-parse', '--symbolic-full-name', '@{upstream}']).catch(() => '')).trim();
   if (trackingRef.startsWith('refs/')) {
     const tracking = await plainRefCommit(git, trackingRef);
@@ -622,20 +650,18 @@ export async function rebaseInWorktree(git, localHead, upstreamHead, base = null
 /**
  * The current branch's upstream, or null when HEAD is detached or the branch
  * tracks nothing. Reads the full ref name: `--short` can return "heads/main"
- * when a tag is also called "main", which names the wrong config keys.
+ * when a tag is also called "main", which names the wrong config keys. All
+ * three reads print nothing when there is no answer; one that fails throws,
+ * rather than pass for "nowhere to push".
  * @returns {Promise<{remote: string, ref: string}|null>}
  */
 async function findUpstream(git) {
-  try {
-    const headRef = (await git.raw(['symbolic-ref', '--quiet', 'HEAD'])).trim();
-    if (!headRef.startsWith('refs/heads/')) return null;
-    const branch = headRef.slice('refs/heads/'.length);
-    const remote = (await git.raw(['config', '--get', `branch.${branch}.remote`])).trim();
-    const ref = (await git.raw(['config', '--get', `branch.${branch}.merge`])).trim();
-    return remote && ref ? { remote, ref } : null;
-  } catch {
-    return null;
-  }
+  const headRef = (await git.raw(['symbolic-ref', '--quiet', 'HEAD'])).trim();
+  if (!headRef.startsWith('refs/heads/')) return null;
+  const branch = headRef.slice('refs/heads/'.length);
+  const remote = (await git.raw(['config', '--get', `branch.${branch}.remote`])).trim();
+  const ref = (await git.raw(['config', '--get', `branch.${branch}.merge`])).trim();
+  return remote && ref ? { remote, ref } : null;
 }
 
 /**
@@ -837,7 +863,7 @@ function runGitStep(fullConfig, commitMessage) {
  * folder, #84) and, with `includeDb`, the content DB, then commit exactly
  * those. The one staging sequence for Publish and the commit route.
  * @returns {Promise<{result: object|null, stagedFiles: string[]}>} result is
- *   null when nothing in those paths changed
+ *   null when nothing in those paths changed; its `summary` is commitCounts'
  */
 export async function commitConfiguredPaths(fullConfig, git, commitMessage, { includeDb = false } = {}) {
   const commitPaths = [];
@@ -868,9 +894,45 @@ export async function commitConfiguredPaths(fullConfig, git, commitMessage, { in
 
   const stagedFiles = await getStagedFilesForPaths(git, commitPaths);
   if (stagedFiles.length === 0) return { result: null, stagedFiles };
-  const result = await git.commit(commitMessage, commitPaths);
+  const committed = await git.commit(commitMessage, commitPaths);
   console.log(`✅ Committed: ${commitMessage}`);
-  return { result, stagedFiles };
+  return { result: { ...committed, summary: await commitCounts(git) }, stagedFiles };
+}
+
+/**
+ * What HEAD changed, counted by git. Not simple-git's reading of `git
+ * commit`'s output, which misses the deletions of every other commit (#102:
+ * a global regex kept between calls). `--root` counts a first commit against
+ * nothing; `-M` counts a rename as `git commit` does. Null when it could not
+ * be counted: the commit is made, and numbers are no reason to fail it.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<{changes: number, insertions: number, deletions: number}|null>}
+ */
+async function commitCounts(git) {
+  try {
+    const line = await git.raw(['diff-tree', '--root', '--no-commit-id', '--shortstat', '-M', ...NO_DIFF_PROGRAMS, 'HEAD']);
+    const count = (pattern) => Number(pattern.exec(line)?.[1] ?? 0);
+    return {
+      changes: count(/(\d+) files? changed/),
+      insertions: count(/(\d+) insertions?\(\+\)/),
+      deletions: count(/(\d+) deletions?\(-\)/),
+    };
+  } catch (error) {
+    console.error('Could not count what the commit changed:', error.message);
+    return null;
+  }
+}
+
+/**
+ * Whether the configured git paths hold anything a commit would take: an
+ * edit, a deletion or a new file that is not ignored, staged or not. New
+ * files are asked for by name: a config can leave them out of `git status`.
+ * @returns {Promise<boolean>}
+ */
+export async function hasConfiguredChanges(fullConfig, git) {
+  const gitPaths = getAllowedGitPaths(fullConfig);
+  if (gitPaths.length === 0) return false;
+  return (await git.raw(['status', '--porcelain', '--untracked-files=normal', ...STATUS_OPTIONS, '--', ...gitPaths])) !== '';
 }
 
 /**

@@ -226,8 +226,10 @@ await check('the commit route cleans too; a link and a file outside the git path
   fs.symlinkSync(outside, path.join(uploads, 'link.jpg'));
   writeFile(projectRoot, 'other/outside-the-paths.jpg', PHOTO);
   writeFile(projectRoot, 'public/images/for-commit.jpg', PHOTO);
+  writeFile(projectRoot, 'public/images/stuck-in-commit.jpg', STUCK_PHOTO);
   const { status, body } = await post('/api/git/commit', { message: 'Content commit' });
   assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.mediaWarnings.map(({ file, code }) => [file, code]), [['public/images/stuck-in-commit.jpg', 'location-not-removed']]);
   assert.ok(!holdsPrivateText(execFileSync('/usr/bin/git', ['cat-file', 'blob', 'HEAD:site-a/public/images/for-commit.jpg'], { cwd: repoRoot })));
   assert.ok(fs.readFileSync(outside).equals(PHOTO));
   assert.ok(fs.readFileSync(path.join(projectRoot, 'other/outside-the-paths.jpg')).equals(PHOTO));
