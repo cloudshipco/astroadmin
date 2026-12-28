@@ -12,6 +12,9 @@
  *   - a required number inside a required object of a new block or card
  *     starts at 0, as a required number of the block itself does, so the
  *     object is not saved as `{}`;
+ *   - a z.boolean().default(true) is shown ticked and saved true in a new
+ *     entry, block, card and list row, and inside an object of each; unticked it saves
+ *     false. A stored entry without the key is not given one;
  *   - a nullable number the editor left alone in a STORED block keeps its
  *     stored value (control: the rule is for what the DOM produced).
  *
@@ -21,6 +24,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -38,18 +42,7 @@ globalThis.fetch = async () => ({ ok: true, json: async () => ({}), text: async 
 
 const fg = await import('../ui/form-generator.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message.split('\n').slice(0, 12).join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const toSchema = (zodSchema) => z.toJSONSchema(zodSchema, { reused: 'inline', unrepresentable: 'any', io: 'input' });
 
@@ -163,6 +156,54 @@ await check('a new entry holding a number literal keeps the schema order', () =>
   assert.equal(JSON.stringify(fg.extractFormData(form, schema)), '{"title":"X","f":5,"tags":[]}');
 });
 
+const flags = { on: z.boolean().default(true), off: z.boolean().default(false), plain: z.boolean().optional(), maybe: z.boolean().nullable().default(true), inner: z.object({ on: z.boolean().default(true) }).optional() };
+const flagBlock = z.object({ type: z.literal('flag'), label: z.string(), ...flags });
+const flagPage = z.object({ title: z.string(), ...flags, blocks: z.array(z.discriminatedUnion('type', [flagBlock])).optional(), cards: z.array(z.object({ label: z.string(), ...flags })).optional() });
+const flagSchema = toSchema(flagPage);
+flagSchema.properties.blocks.blockTypes = { flag: toSchema(flagBlock) };
+const FLAGS = { on: true, off: false, plain: false, maybe: true, inner: { on: true } };
+
+await check('a boolean that defaults to true is saved true in a new entry, block and card, and in an object of each', async () => {
+  const form = render(flagSchema, {}, { bind: false });
+  type(form, 'title', 'T');
+  form.querySelector('.add-block-type').value = 'flag';
+  form.querySelector('.add-block-btn').click();
+  type(form, 'blocks[0].label', 'b');
+  form.querySelector('[data-add-array-card]').click();
+  for (let i = 0; i < 100 && !document.querySelector('.array-item-edit-overlay'); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const overlay = document.querySelector('.array-item-edit-overlay');
+  type(overlay, 'label', 'c');
+  overlay.querySelector('[data-save]').click();
+  const saved = fg.extractFormData(form, flagSchema);
+  assert.deepStrictEqual(saved, { title: 'T', ...FLAGS, blocks: [{ type: 'flag', label: 'b', ...FLAGS }], cards: [{ label: 'c', ...FLAGS }] });
+  assertValid(flagPage, saved);
+  form.querySelector('[name="on"]').checked = false;
+  form.querySelector('[name="blocks[0].inner.on"]').checked = false;
+  const unticked = fg.extractFormData(form, flagSchema);
+  assert.equal(unticked.on, false);
+  assert.equal(unticked.blocks[0].inner.on, false);
+});
+
+await check('a row added to a list of booleans that default to true is ticked; one stored false is not', () => {
+  const listSchema = toSchema(z.object({ title: z.string(), switches: z.array(z.boolean().default(true)) }));
+  const form = render(listSchema, { title: 'T', switches: [false] });
+  form.querySelector('.array-field[data-field="switches"] .add-array-item').click();
+  assert.deepStrictEqual(fg.extractFormData(form, listSchema).switches, [false, true]);
+  assert.match(form.querySelector('[name="switches[1]"]').closest('label').textContent, /True/);
+});
+
+await check('a stored entry without the key shows the default and gains nothing; unticked, it saves false', () => {
+  const form = render(flagSchema, { title: 'T' });
+  assert.equal(form.querySelector('[name="on"]').checked, true);
+  type(form, 'title', 'T2');
+  assert.deepStrictEqual(fg.extractFormData(form, flagSchema), { title: 'T2' });
+  form.querySelector('[name="on"]').checked = false;
+  assert.deepStrictEqual(fg.extractFormData(form, flagSchema), { title: 'T2', on: false });
+  const off = render(flagSchema, { title: 'T', on: false, maybe: null });
+  assert.equal(off.querySelector('[name="on"]').checked, false, 'control: a stored false is not the default');
+  assert.equal(off.querySelector('[name="maybe"]').value, '', 'control: a stored null is not the default');
+});
+
 await check('a hidden schema field is saved in its schema place, under its own key even with a dot in it', () => {
   const schema = {
     type: 'object',
@@ -175,5 +216,4 @@ await check('a hidden schema field is saved in its schema place, under its own k
   assert.equal(JSON.stringify(fg.extractFormData(form, schema)), JSON.stringify({ ...stored, title: 'T2' }));
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+finish();

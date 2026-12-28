@@ -523,7 +523,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        ${nullableBooleanSelect(fullPath, value, `id="${id}" class="form-input"`)}
+        ${nullableBooleanSelect(fullPath, value === undefined ? schema.default : value, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -536,7 +536,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
             type="checkbox"
             name="${fullPath}"
             id="${id}"
-            ${value ? 'checked' : ''}
+            ${(value === undefined ? schema.default : value) ? 'checked' : ''}
           >
           <span>${getFieldLabel(name, schema)}</span>
         </label>
@@ -1057,10 +1057,12 @@ function generateArrayItem(arrayPath, rawItemSchema, value, index, idPrefix = ''
     return nullableBooleanSelect(path, value, 'class="array-item-input form-input"');
   }
   if (itemSchema?.type === 'boolean') {
+    // An added row has no value yet, so it starts at the schema's default.
+    const checked = value === undefined || value === null ? itemSchema.default === true : value;
     return `
       <label class="checkbox-label array-item-input">
-        <input type="checkbox" name="${path}" ${value ? 'checked' : ''}>
-        <span>${value ? 'True' : 'False'}</span>
+        <input type="checkbox" name="${path}" ${checked ? 'checked' : ''}>
+        <span>${checked ? 'True' : 'False'}</span>
       </label>
     `;
   }
