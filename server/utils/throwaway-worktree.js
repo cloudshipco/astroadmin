@@ -192,11 +192,12 @@ function removeAbandonedDirectories(root) {
     const directory = path.join(root, entry.name);
     try {
       // Its own time: set when the worktree was made in it, and not since.
-      if (Date.now() - fs.statSync(directory).mtimeMs < ABANDONED_AFTER_MS) continue;
+      const stat = fs.statSync(directory, { throwIfNoEntry: false });
+      if (!stat || Date.now() - stat.mtimeMs < ABANDONED_AFTER_MS) continue;
       fs.rmSync(directory, { recursive: true, force: true });
       console.log(`Removed a throwaway worktree left behind earlier (${directory})`);
     } catch (error) {
-      // someone else's, in a shared temporary directory, or gone meanwhile
+      // someone else's, in a shared temporary directory
       console.error('Could not remove a throwaway worktree left behind:', error.message);
     }
   }
