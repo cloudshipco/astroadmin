@@ -21,6 +21,9 @@ import { readContent } from './content.js';
 import { parseFrontmatter } from './content-format.js';
 import { IMAGE_MARKER } from './schema-parser.js';
 import { findIssues } from './issue-sentences.js';
+import { fileLoaderItems } from './file-loader-items.js';
+
+export { fileLoaderItems };
 
 /**
  * Validation outcome for one entry.
@@ -362,27 +365,6 @@ export function findImageFields(node, value, issuePath = [], found = []) {
     }
   }
   return found;
-}
-
-/**
- * A file() collection's items as Astro's file loader reads them: an array's
- * items by `(id ?? slug)` as a string (an item without one is skipped), an
- * object's by key (except a string `$schema`), each with its data as written.
- * @param {*} parsed - the file's parsed content
- * @returns {Array<{id: string, data: *}>}
- */
-export function fileLoaderItems(parsed) {
-  if (Array.isArray(parsed)) {
-    return parsed
-      .map((item) => ({ id: (item?.id ?? item?.slug)?.toString(), data: item }))
-      .filter((item) => typeof item.id === 'string' && item.id !== '');
-  }
-  if (parsed && typeof parsed === 'object') {
-    return Object.entries(parsed)
-      .filter(([id, item]) => !(id === '$schema' && typeof item === 'string'))
-      .map(([id, data]) => ({ id, data }));
-  }
-  return [];
 }
 
 /**

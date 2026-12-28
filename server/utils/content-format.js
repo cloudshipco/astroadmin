@@ -12,8 +12,9 @@
  *   (`orderLike`);
  * - an unchanged file() entry, or an unchanged frontmatter key, keeps its
  *   original text byte for byte;
- * - a value that was a YAML timestamp stays one (`restoreDates`): a date-only
- *   one is written back unquoted and date-only;
+ * - a value that was a YAML timestamp stays one, and a new value the schema
+ *   says is a date becomes one (content-dates.js): a date-only one is written
+ *   unquoted and date-only;
  * - new JSON text uses the file's indentation, and writes arrays of plain
  *   values on one line when the file already does.
  *
@@ -24,36 +25,11 @@
  */
 
 import matter from 'gray-matter';
-import { DATE_MARKER } from '../../ui/schema-markers.js';
+import { datesAsStored, dumpWithDateOnly, hasOwn, isPlainObject, noteDateOnlyText, setOwn } from './content-dates.js';
+
+export { isPlainObject };
 
 const DEFAULT_INDENT = '  ';
-// A YAML 1.1 timestamp as js-yaml reads it: date-only, or date and time. Seconds
-// are optional here because a datetime-local input sends none (2026-01-16T09:30).
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const TIMESTAMP = /^(\d{4}-\d{1,2}-\d{1,2})(?:[Tt]|[ \t]+)(\d{1,2}:\d{2}(?::\d{2}(?:\.\d*)?)?)[ \t]*(Z|[-+]\d{1,2}(?::?\d{2})?)?$/;
-
-/**
- * A Date from a TIMESTAMP string, read as YAML reads it: no zone means UTC.
- * (new Date() would read '2026-01-16T09:30' as local time.)
- * @returns {Date|null}
- */
-function parseTimestamp(text) {
-  const match = text.match(TIMESTAMP);
-  if (!match) return null;
-  const [, day, time, zone] = match;
-  const [year, month, dayOfMonth] = day.split('-').map((part) => part.padStart(2, '0'));
-  const [hours, ...rest] = time.split(':');
-  let offset = 'Z';
-  if (zone && zone !== 'Z') {
-    const sign = zone[0];
-    const digits = zone.slice(1).replace(':', '');
-    offset = `${sign}${digits.slice(0, 2).padStart(2, '0')}:${(digits.slice(2) || '00').padEnd(2, '0')}`;
-  }
-  const iso = `${year.padStart(4, '0')}-${month}-${dayOfMonth}T${hours.padStart(2, '0')}:${rest.join(':')}${rest.length === 1 ? ':00' : ''}${offset}`;
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
 /**
  * Parse a markdown file's frontmatter. Always pass an options object: called
  * without one, gray-matter caches by input text, so after a parse of invalid
@@ -63,22 +39,6 @@ function parseTimestamp(text) {
  */
 export function parseFrontmatter(raw) {
   return matter(raw, {});
-}
-
-export function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
-}
-
-const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
-
-/**
- * `target[key] = value` as an OWN property, whatever the key. Content data is
- * parsed JSON or YAML, where `__proto__` is an ordinary key; assigning it
- * would call the prototype setter instead, and the key would vanish from the
- * save. The result is still a plain object for JSON.stringify and js-yaml.
- */
-function setOwn(target, key, value) {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 /**
@@ -99,84 +59,6 @@ export function orderLike(previous, next) {
     if (!hasOwn(ordered, key)) setOwn(ordered, key, next[key]);
   }
   return ordered;
-}
-
-// Dates written back as date-only text (`2026-01-15`, not the ISO string).
-const dateOnlyDates = new WeakSet();
-
-/**
- * Where `previous` held a Date (an unquoted YAML timestamp) and `next` holds a
- * string the editor made from it, put a Date back, so the value keeps its type
- * (z.date() accepts a Date and refuses a string). The same instant, or the same
- * day sent from a date input, is the original Date itself, so it compares equal
- * and keeps its original text.
- */
-export function restoreDates(previous, next) {
-  if (Array.isArray(previous) && Array.isArray(next)) {
-    return next.map((item, index) => restoreDates(previous[index], item));
-  }
-  if (isPlainObject(previous) && isPlainObject(next)) {
-    const restored = {};
-    for (const [key, value] of Object.entries(next)) {
-      setOwn(restored, key, restoreDates(hasOwn(previous, key) ? previous[key] : undefined, value));
-    }
-    return restored;
-  }
-  if (!(previous instanceof Date) || typeof next !== 'string' || Number.isNaN(previous.getTime())) return next;
-  const iso = previous.toISOString();
-  if (next === iso || (DATE_ONLY.test(next) && next === iso.slice(0, 10))) return previous;
-  if (DATE_ONLY.test(next)) {
-    const date = new Date(`${next}T00:00:00.000Z`);
-    if (Number.isNaN(date.getTime())) return next;
-    dateOnlyDates.add(date);
-    return date;
-  }
-  return parseTimestamp(next) ?? next;
-}
-
-/**
- * Top-level fields a collection's parsed JSON schema marks as dates: the
- * schema parser's `'x-astroadmin-date': true` on z.date() / z.coerce.date(),
- * directly or in an anyOf/oneOf branch, as optional and nullable fields come
- * out. `format: 'date'` alone is not enough: z.iso.date() and zod 3's
- * z.string().date() emit it too, and those are strings.
- * @param {Object|null} jsonSchema
- * @returns {Set<string>}
- */
-export function dateFieldsFromSchema(jsonSchema) {
-  const fields = new Set();
-  const isDate = (node) => Boolean(node) && (node[DATE_MARKER] === true
-    || [...(node.anyOf || []), ...(node.oneOf || []), ...(node.allOf || [])].some(isDate));
-  for (const [name, property] of Object.entries(jsonSchema?.properties || {})) {
-    if (isDate(property)) fields.add(name);
-  }
-  return fields;
-}
-
-/**
- * A NEW top-level value (no original value at that key) in a schema date field
- * becomes a Date, written unquoted: z.date() refuses the quoted string. An
- * existing value keeps its type (restoreDates and the original text decide),
- * and nothing is guessed from a string without the schema saying so.
- */
-function datesForNewValues(originalData, data, dateFields) {
-  if (!dateFields || dateFields.size === 0) return data;
-  const converted = { ...data };
-  for (const key of dateFields) {
-    if (hasOwn(originalData, key) || !hasOwn(converted, key)) continue;
-    const value = converted[key];
-    if (typeof value !== 'string') continue;
-    if (DATE_ONLY.test(value)) {
-      const date = new Date(`${value}T00:00:00.000Z`);
-      if (Number.isNaN(date.getTime())) continue;
-      dateOnlyDates.add(date);
-      setOwn(converted, key, date);
-    } else {
-      const date = parseTimestamp(value);
-      if (date) setOwn(converted, key, date);
-    }
-  }
-  return converted;
 }
 
 /** Deep equality for parsed content: plain objects, arrays, Dates and primitives. */
@@ -247,12 +129,16 @@ export function formatJson(value, style, prefix = '') {
 }
 
 /**
- * The text span of each top-level element of a JSON array, or null when the
- * text is not one.
+ * The text span of each top-level element of a JSON array (or, with `opener`
+ * '{', of each `"key": value` member of an object), or null when the text is
+ * not one.
+ * @param {string} text
+ * @param {'['|'{'} [opener]
  * @returns {{open: number, close: number, spans: Array<[number, number]>}|null}
  */
-function topLevelElementSpans(text) {
-  const open = text.indexOf('[');
+function topLevelElementSpans(text, opener = '[') {
+  const closer = opener === '[' ? ']' : '}';
+  const open = text.indexOf(opener);
   if (open < 0 || text.slice(0, open).trim().replace(/^﻿/, '') !== '') return null;
   const spans = [];
   let position = open + 1;
@@ -260,7 +146,7 @@ function topLevelElementSpans(text) {
     while (position < text.length && /\s/.test(text[position])) position++;
   };
   skipSpace();
-  if (text[position] === ']') return { open, close: position, spans };
+  if (text[position] === closer) return { open, close: position, spans };
   while (position < text.length) {
     skipSpace();
     const start = position;
@@ -283,7 +169,7 @@ function topLevelElementSpans(text) {
     let end = position;
     while (end > start && /\s/.test(text[end - 1])) end--;
     spans.push([start, end]);
-    if (text[position] === ']') return { open, close: position, spans };
+    if (text[position] === closer) return { open, close: position, spans };
     if (text[position] !== ',') return null;
     position++;
   }
@@ -351,6 +237,86 @@ export function serializeJson(value, originalText = null) {
   return jsonMatches(candidate, value) ? candidate : plain;
 }
 
+/** The members of a JSON object's text: each one's key and where its value starts. */
+function objectMembers(text) {
+  const layout = topLevelElementSpans(text, '{');
+  if (!layout) return null;
+  const members = layout.spans.map(([start, end]) => {
+    const keyText = text.slice(start, end).match(/^"(?:[^"\\]|\\.)*"/)[0];
+    const colon = text.slice(start + keyText.length, end).match(/^\s*:\s*/)[0];
+    return { key: JSON.parse(keyText), start, end, colon, valueStart: start + keyText.length + colon.length };
+  });
+  return { ...layout, members };
+}
+
+/**
+ * `edited` if it holds exactly `expected`, else `expected` written plainly
+ * (which cannot keep the place of number-like keys: JavaScript orders them).
+ */
+function faithfulObjectText(edited, expected) {
+  return jsonMatches(edited, expected) ? edited : `${JSON.stringify(expected, null, 2)}\n`;
+}
+
+/**
+ * The text of a JSON object file with one key set, every other byte kept. The
+ * text is edited rather than the object written out again: JavaScript puts
+ * number-like keys first, in number order, so `{"10": …, "2": …}` would come
+ * back reordered. An existing key keeps its place, a new one goes last. A
+ * repeated key is set at its last place, the one JSON.parse reads.
+ * @param {string} originalText - a JSON object
+ * @param {string} key
+ * @param {*} value
+ */
+export function setJsonMember(originalText, key, value) {
+  const expected = JSON.parse(originalText);
+  if (hasOwn(expected, key) && JSON.stringify(expected[key]) === JSON.stringify(value)) return originalText;
+  setOwn(expected, key, value);
+
+  const { open, close, members } = objectMembers(originalText);
+  const style = detectJsonStyle(originalText);
+  const newline = originalText.includes('\r\n') ? '\r\n' : '\n';
+  const valueText = (prefix) => formatJson(value, style, prefix).replace(/\n/g, newline);
+  const indentBefore = (position) => originalText.slice(0, position).match(/\n([ \t]*)$/)?.[1];
+  const existing = members.findLast((member) => member.key === key);
+  let edited;
+  if (existing) {
+    const prefix = indentBefore(existing.start) ?? '';
+    edited = originalText.slice(0, existing.valueStart) + valueText(prefix) + originalText.slice(existing.end);
+  } else if (members.length === 0) {
+    edited = `${originalText.slice(0, open + 1)}${newline}${style.indent}${JSON.stringify(key)}: ${valueText(style.indent)}${newline}${originalText.slice(close)}`;
+  } else {
+    const [first, second] = members;
+    const last = members[members.length - 1];
+    const separator = second ? originalText.slice(first.end, second.start) : `,${originalText.slice(open + 1, first.start)}`;
+    const member = `${JSON.stringify(key)}${first.colon}${valueText(indentBefore(first.start) ?? '')}`;
+    edited = originalText.slice(0, last.end) + separator + member + originalText.slice(last.end);
+  }
+  return faithfulObjectText(edited, expected);
+}
+
+/**
+ * The text of a JSON object file with one key taken out (every occurrence, if
+ * it is repeated), every other byte kept. See setJsonMember.
+ * @param {string} originalText - a JSON object
+ * @param {string} key
+ */
+export function removeJsonMember(originalText, key) {
+  const expected = JSON.parse(originalText);
+  delete expected[key];
+  let edited = originalText;
+  for (;;) {
+    const { open, close, members } = objectMembers(edited);
+    const index = members.findIndex((member) => member.key === key);
+    if (index < 0) break;
+    let [from, to] = [members[index].start, members[index].end];
+    if (members.length === 1) [from, to] = [open + 1, close];
+    else if (index < members.length - 1) to = members[index + 1].start;
+    else from = members[index - 1].end;
+    edited = edited.slice(0, from) + edited.slice(to);
+  }
+  return faithfulObjectText(edited, expected);
+}
+
 // ---------------------------------------------------------------------------
 // Markdown frontmatter
 // ---------------------------------------------------------------------------
@@ -403,12 +369,7 @@ const yamlEngine = matter.engines.yaml;
 function dumpKey(key, value) {
   const single = {};
   setOwn(single, key, value);
-  let yamlText = yamlEngine.stringify(single);
-  if (value instanceof Date && dateOnlyDates.has(value)) {
-    const iso = value.toISOString();
-    yamlText = yamlText.replace(iso, iso.slice(0, 10));
-  }
-  return yamlText.replace(/\n$/, '');
+  return dumpWithDateOnly(single, (dumped) => yamlEngine.stringify(dumped)).replace(/\n$/, '');
 }
 
 function withNewline(text) {
@@ -433,13 +394,14 @@ function frontmatterMatches(text, data, body) {
  * @param {string} body
  * @param {Object} data
  * @param {string|null} originalRaw
- * @param {{dateFields?: Set<string>|null}} [options] - top-level fields the
- *   collection's schema says are dates (dateFieldsFromSchema)
+ * @param {{schema?: Object|null}} [options] - the collection's parsed JSON
+ *   schema, which says which new values are dates (content-dates.js)
  */
-export function serializeMarkdown(body, data, originalRaw = null, { dateFields = null } = {}) {
+export function serializeMarkdown(body, data, originalRaw = null, { schema = null } = {}) {
   const text = body || '';
+  const schemas = schema ? [schema] : [];
   if (typeof originalRaw !== 'string') {
-    const intended = datesForNewValues({}, data, dateFields);
+    const intended = datesAsStored(undefined, data, schemas);
     // Key by key, so a date-only Date is written date-only; the same text as
     // gray-matter's otherwise.
     const keyByKey = Object.keys(intended).length === 0
@@ -455,7 +417,8 @@ export function serializeMarkdown(body, data, originalRaw = null, { dateFields =
     return firstFaithful(plainDocuments(data, text), data, text);
   }
   const originalData = original.data || {};
-  const intended = orderLike(originalData, datesForNewValues(originalData, restoreDates(originalData, data), dateFields));
+  noteDateOnlyText(originalData, String(original.matter || ''));
+  const intended = orderLike(originalData, datesAsStored(originalData, data, schemas));
   return firstFaithful([...preservingDocuments(original, originalRaw, intended, text), ...plainDocuments(intended, text)], intended, text);
 }
 

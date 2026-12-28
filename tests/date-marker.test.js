@@ -24,7 +24,7 @@ import path from 'path';
 import matter from 'gray-matter';
 import { z as z3 } from 'zod/v3';
 import { parseAstroSchemas } from '../server/utils/schema-parser.js';
-import { dateFieldsFromSchema, serializeMarkdown } from '../server/utils/content-format.js';
+import { serializeMarkdown } from '../server/utils/content-format.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-date-marker-'));
@@ -137,8 +137,11 @@ export const collections = {
       assert.equal(marked(p.nested.properties.label), false, 'nested string');
     });
 
-    await check(`${label}: dateFieldsFromSchema lists exactly the top-level date fields`, () => {
-      const fields = [...dateFieldsFromSchema(schemas[collection].schema)].sort();
+    await check(`${label}: the serialiser writes exactly the top-level date fields as dates`, () => {
+      const { schema } = schemas[collection];
+      const sent = Object.fromEntries(Object.keys(schema.properties).map((key) => [key, '2026-02-01']));
+      const written = matter(serializeMarkdown('Body', sent, null, { schema }), {}).data;
+      const fields = Object.keys(written).filter((key) => written[key] instanceof Date).sort();
       assert.deepEqual(fields, [
         'caught', 'coerced', 'defaulted', 'nullable', 'nullableOptional',
         'plain', 'union', 'unionOptional', 'unionString',
@@ -147,8 +150,7 @@ export const collections = {
   }
 
   await check('zod 3: a newly entered date in a union field is written unquoted and passes its schema', () => {
-    const dateFields = dateFieldsFromSchema(schemas.legacy.schema);
-    const text = serializeMarkdown('Body', { title: 'T', union: '2026-02-01' }, null, { dateFields });
+    const text = serializeMarkdown('Body', { title: 'T', union: '2026-02-01' }, null, { schema: schemas.legacy.schema });
     assert.match(text, /^union: 2026-02-01$/m, `unquoted date in:\n${text}`);
     const parsed = matter(text).data;
     const schema = z3.object({ title: z3.string(), union: z3.union([z3.date(), z3.null()]) });

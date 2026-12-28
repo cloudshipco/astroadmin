@@ -20,7 +20,8 @@
 
 import assert from 'node:assert';
 import matter from 'gray-matter';
-import { serializeMarkdown, serializeJson, orderLike, restoreDates, sameValue } from '../server/utils/content-format.js';
+import { serializeMarkdown, serializeJson, orderLike, sameValue } from '../server/utils/content-format.js';
+import { datesAsStored } from '../server/utils/content-dates.js';
 
 let passed = 0;
 let failed = 0;
@@ -167,8 +168,8 @@ check('orderLike keeps a NEW own __proto__ key', () => {
   assert.deepEqual(Object.keys(ordered), ['title', '__proto__']);
 });
 
-check('restoreDates keeps an own __proto__ key', () => {
-  const restored = restoreDates(JSON.parse(PROTO_JSON), JSON.parse(PROTO_JSON));
+check('datesAsStored keeps an own __proto__ key', () => {
+  const restored = datesAsStored(JSON.parse(PROTO_JSON), JSON.parse(PROTO_JSON));
   assert.deepEqual(Object.keys(restored), ['title', '__proto__']);
   assert.ok(sameValue(restored, JSON.parse(PROTO_JSON)));
 });
