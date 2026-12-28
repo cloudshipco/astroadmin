@@ -17,6 +17,7 @@ import assert from 'assert';
 import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'aa-roundtrip-'));
 process.env.ASTROADMIN_PROJECT_ROOT = tmpRoot;
@@ -77,19 +78,7 @@ const homePath = path.join(tmpRoot, 'src/content/pages/home.md');
 const { readContent, writeContent } = await import('../server/utils/content.js');
 const matter = (await import('gray-matter')).default;
 
-let passed = 0;
-let failed = 0;
-class CheckFailed extends Error {}
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.message}`);
-    failed++;
-  }
-}
+const { check, finish } = createChecker();
 
 /** What the editor sends back for an entry: its own key order, `id` dropped. */
 async function editorSave(collection, slug, change, keyOrder) {
@@ -183,6 +172,53 @@ try {
     fsSync.writeFileSync(teamPath, expanded);
     await editorSave('team', 'ada', { name: 'Ada L' }, ['name', 'skills', 'active']);
     assert.equal(fsSync.readFileSync(teamPath, 'utf-8'), expanded.replace('"Ada"', '"Ada L"'));
+  });
+
+  // Oddly laid out on purpose: 1.0, an escape, uneven spacing and separators.
+  const ODD_JSON = `[
+  {"id": "ada", "name": "Ada", "score": 1.0, "skills": ["a","b"]},
+    {"id": "bo",  "name": "B\\u00f6", "score": 2.50, "skills": [ "c" ]} ,
+
+  {
+    "id": "cy",
+    "name": "Cy",
+    "active": true,
+    "skills": ["d"]
+  }
+]
+`;
+  for (const [ending, original] of [['LF', ODD_JSON], ['CRLF', ODD_JSON.replace(/\n/g, '\r\n')]]) {
+    const newline = ending === 'CRLF' ? '\r\n' : '\n';
+    const lines = original.split(newline);
+    await check(`file(), ${ending}: an edited entry leaves every other byte, separators too`, async () => {
+      fsSync.writeFileSync(teamPath, original);
+      await editorSave('team', 'cy', { name: 'Cyd' }, ['name']);
+      assert.equal(fsSync.readFileSync(teamPath, 'utf-8'), original.replace('"Cy"', '"Cyd"'));
+    });
+    await check(`file(), ${ending}: adding and deleting an entry leaves every other byte`, async () => {
+      const { deleteContent } = await import('../server/utils/content.js');
+      fsSync.writeFileSync(teamPath, original);
+      await writeContent('team', 'di', { data: { id: 'di', name: 'Di', active: true, skills: ['e'] }, type: 'data' });
+      const added = fsSync.readFileSync(teamPath, 'utf-8');
+      assert.ok(added.startsWith(lines.slice(0, 10).join(newline)), added);
+      assert.deepEqual(JSON.parse(added)[3], { id: 'di', name: 'Di', active: true, skills: ['e'] });
+      assert.equal(added.replace(/\r\n/g, '').includes(ending === 'CRLF' ? '\n' : '\r'), false, 'one kind of line ending');
+      await deleteContent('team', 'di');
+      assert.equal(fsSync.readFileSync(teamPath, 'utf-8'), original);
+      await deleteContent('team', 'ada');
+      const left = fsSync.readFileSync(teamPath, 'utf-8');
+      assert.ok(left.includes(lines[2].trim().slice(0, -2)), left);
+      assert.ok(left.endsWith(lines.slice(4).join(newline)), left);
+    });
+  }
+
+  await check('a JSON entry with CRLF line endings keeps them', async () => {
+    const authorPath = path.join(tmpRoot, 'src/content/authors/ada.json');
+    fsSync.mkdirSync(path.dirname(authorPath), { recursive: true });
+    const original = '{\r\n    "name": "Ada",\r\n    "tags": [\r\n        "x"\r\n    ]\r\n}\r\n';
+    fsSync.writeFileSync(authorPath, original);
+    await editorSave('authors', 'ada', { name: 'Ada L' }, ['name']);
+    assert.equal(fsSync.readFileSync(authorPath, 'utf-8'), original.replace('"Ada"', '"Ada L"'));
   });
 
   await check('frontmatter: a nested change re-writes only that key; values the splice cannot follow fall back safely', async () => {
@@ -302,12 +338,7 @@ try {
     fsSync.rmSync(path.join(tmpRoot, 'src/content/pages/broken.md'));
   });
 
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-  if (failed > 0) process.exitCode = 1;
-} catch (error) {
-  if (!(error instanceof CheckFailed)) console.error(`❌ Test setup failed\n   ${error.stack || error.message}`);
-  process.exitCode = 1;
 } finally {
   fsSync.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

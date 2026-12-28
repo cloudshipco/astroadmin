@@ -89,7 +89,8 @@ export function sameValue(left, right) {
  * one line (`"skills": ["a", "b"]`) rather than one item per line.
  * @returns {{indent: string, inlineArrays: boolean}}
  */
-export function detectJsonStyle(text) {
+export function detectJsonStyle(originalText) {
+  const text = typeof originalText === 'string' ? originalText.replace(/\r\n/g, '\n') : originalText;
   const indentMatch = typeof text === 'string' ? text.match(/\n([ \t]+)\S/) : null;
   const indent = indentMatch ? indentMatch[1] : DEFAULT_INDENT;
   const plainItem = String.raw`(?:"(?:[^"\\\n]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)`;
@@ -176,6 +177,11 @@ function topLevelElementSpans(text, opener = '[') {
   return null;
 }
 
+/** New JSON text with the line endings of the file it goes into. */
+function withNewlinesOf(originalText, text) {
+  return originalText.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
+}
+
 function jsonMatches(text, value) {
   try {
     return JSON.stringify(JSON.parse(text)) === JSON.stringify(value);
@@ -187,13 +193,13 @@ function jsonMatches(text, value) {
 /**
  * Serialise `value` as the replacement for the JSON file `originalText`.
  * For a top-level array (a file() collection) an element that is unchanged
- * keeps its original text; a changed or new one is formatted in the file's
- * style. Falls back to plain `JSON.stringify(value, null, 2)` when the
- * original cannot be followed.
+ * keeps its original text, and so does what stands between elements; a changed
+ * or new one is formatted in the file's style. Falls back to plain
+ * `JSON.stringify(value, null, 2)` when the original cannot be followed.
  */
 export function serializeJson(value, originalText = null) {
   const plain = `${JSON.stringify(value, null, 2)}\n`;
-  if (typeof originalText !== 'string' || originalText.includes('\r')) return plain;
+  if (typeof originalText !== 'string') return plain;
   let original;
   try {
     original = JSON.parse(originalText);
@@ -202,12 +208,14 @@ export function serializeJson(value, originalText = null) {
   }
   const style = detectJsonStyle(originalText);
   const trailingNewline = /\n$/.test(originalText) ? '\n' : '';
+  const formatted = (item, prefix) => withNewlinesOf(originalText, formatJson(item, style, prefix));
+  const whole = () => withNewlinesOf(originalText, `${formatJson(value, style)}${trailingNewline}`);
 
   let candidate;
   if (Array.isArray(value) && Array.isArray(original)) {
     const layout = topLevelElementSpans(originalText);
     if (!layout || layout.spans.length === 0 || layout.spans.length !== original.length) {
-      candidate = `${formatJson(value, style)}${trailingNewline}`;
+      candidate = whole();
     } else {
       const { open, close, spans } = layout;
       const lead = originalText.slice(open + 1, spans[0][0]);
@@ -220,19 +228,27 @@ export function serializeJson(value, originalText = null) {
       original.forEach((item, index) => {
         const key = JSON.stringify(item);
         if (!unused.has(key)) unused.set(key, []);
-        unused.get(key).push(originalText.slice(spans[index][0], spans[index][1]));
+        unused.get(key).push(index);
       });
-      const pieces = value.map((item) => {
-        const kept = unused.get(JSON.stringify(item));
-        if (kept && kept.length > 0) return kept.shift();
-        return formatJson(item, style, itemPrefix);
+      // Each element's place in the original: an unchanged one's own, a changed
+      // one's where it stands (nothing before it was taken out).
+      const places = value.map((item, index) => {
+        const kept = unused.get(JSON.stringify(item))?.shift();
+        if (kept !== undefined) return { index: kept, text: originalText.slice(spans[kept][0], spans[kept][1]) };
+        return { index: value.length >= spans.length ? index : -1, text: formatted(item, itemPrefix) };
+      });
+      // Two that stood next to each other keep what stood between them.
+      const pieces = places.map(({ index, text }, position) => {
+        if (position + 1 === places.length) return text;
+        const adjacent = index >= 0 && index + 1 < spans.length && places[position + 1].index === index + 1;
+        return text + (adjacent ? originalText.slice(spans[index][1], spans[index + 1][0]) : separator);
       });
       candidate = pieces.length === 0
         ? `${originalText.slice(0, open)}[]${originalText.slice(close + 1)}`
-        : `${originalText.slice(0, open + 1)}${lead}${pieces.join(separator)}${trail}${originalText.slice(close)}`;
+        : `${originalText.slice(0, open + 1)}${lead}${pieces.join('')}${trail}${originalText.slice(close)}`;
     }
   } else {
-    candidate = `${formatJson(value, style)}${trailingNewline}`;
+    candidate = whole();
   }
   return jsonMatches(candidate, value) ? candidate : plain;
 }
@@ -274,8 +290,8 @@ export function setJsonMember(originalText, key, value) {
 
   const { open, close, members } = objectMembers(originalText);
   const style = detectJsonStyle(originalText);
-  const newline = originalText.includes('\r\n') ? '\r\n' : '\n';
-  const valueText = (prefix) => formatJson(value, style, prefix).replace(/\n/g, newline);
+  const newline = withNewlinesOf(originalText, '\n');
+  const valueText = (prefix) => withNewlinesOf(originalText, formatJson(value, style, prefix));
   const indentBefore = (position) => originalText.slice(0, position).match(/\n([ \t]*)$/)?.[1];
   const existing = members.findLast((member) => member.key === key);
   let edited;
