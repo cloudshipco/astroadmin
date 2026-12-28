@@ -6,6 +6,7 @@
  */
 
 import esbuild from 'esbuild';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import fs from 'fs/promises';
@@ -222,7 +223,11 @@ export async function parseAstroSchemas(projectRoot) {
   // This allows the dynamic import to find 'zod' from the project's dependencies
   const cacheDir = path.join(projectRoot, 'node_modules', '.cache', 'astroadmin');
   await fs.mkdir(cacheDir, { recursive: true });
-  const tempPath = path.join(cacheDir, `schema-${Date.now()}.mjs`);
+  // Unique per parse, in this process and across processes sharing the folder:
+  // a name two parses share is overwritten or removed mid-import, and since a
+  // module is cached by its path the later parse could get the earlier one's
+  // schemas.
+  const tempPath = path.join(cacheDir, `schema-${process.pid}-${randomUUID()}.mjs`);
 
   try {
     await fs.writeFile(tempPath, result.outputFiles[0].text);
