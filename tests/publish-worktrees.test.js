@@ -12,7 +12,9 @@
  *    process's check in progress) is not, unless it is over a day old, in
  *    the temporary directory or where the publish check works beside the
  *    checkout (the user's cache directory, the git directory), which nothing
- *    else sweeps. A folder of another name there is never touched.
+ *    else sweeps. A folder of another name there is never touched, nor one
+ *    of ours by name that is not empty and not exactly a worktree its
+ *    repository knows, nor a locked one.
  * 3. After a publish, none of the admin's worktrees remain registered.
  * 4. Config that only linked worktrees see and that git cannot read (an
  *    includeIf on the git directory naming a broken file) refuses the
@@ -30,6 +32,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-worktrees-')));
 const cleanEnv = () => {
@@ -47,18 +50,7 @@ const writeFile = (root, relativePath, content) => {
 process.env.XDG_CACHE_HOME = path.join(tempRoot, 'cache');
 const { createGitClient, pushIfAstroAccepts } = await import('../server/api/publish.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const remote = path.join(tempRoot, 'remote.git');
 const checkout = path.join(tempRoot, 'checkout');
@@ -132,14 +124,42 @@ try {
   const recent = path.join(inCache, 'astroadmin-check-recent');
   const notOurs = path.join(inCache, 'something-else');
   for (const directory of [recent, notOurs]) fs.mkdirSync(directory);
-  fs.utimesSync(notOurs, twoDaysAgo, twoDaysAgo);
+  // Ours by name and age only.
+  const old = (name) => {
+    const directory = path.join(inCache, `astroadmin-check-${name}`);
+    fs.mkdirSync(directory);
+    return directory;
+  };
+  const empty = old('empty');
+  const notes = old('notes');
+  writeFile(notes, 'notes.txt', 'mine');
+  const alongside = old('alongside');
+  git(checkout, 'worktree', 'add', '-q', '--detach', path.join(alongside, 'worktree'), 'HEAD');
+  writeFile(alongside, 'notes.txt', 'mine');
+  const locked = old('locked');
+  git(checkout, 'worktree', 'add', '-q', '--detach', path.join(locked, 'worktree'), 'HEAD');
+  git(checkout, 'worktree', 'lock', path.join(locked, 'worktree'));
+  const plainFolder = old('plain');
+  writeFile(plainFolder, 'worktree/notes.txt', 'mine');
+  const clone = old('clone');
+  git(clone, 'clone', '-q', remote, 'worktree');
+  const linked = old('linked');
+  fs.symlinkSync(path.join(locked, 'worktree'), path.join(linked, 'worktree'));
+  // A copy of a worktree: its record names the original.
+  const copied = old('copied');
+  fs.cpSync(path.join(locked, 'worktree'), path.join(copied, 'worktree'), { recursive: true });
+  const otherRecord = path.join(tempRoot, 'gone', 'worktrees', 'worktree9');
+  const orphan = old('orphan');
+  writeFile(orphan, 'worktree/.git', `gitdir: ${otherRecord}\n`);
+  const kept = [notes, alongside, locked, plainFolder, clone, linked, copied, orphan];
+  for (const directory of [notOurs, empty, ...kept]) fs.utimesSync(directory, twoDaysAgo, twoDaysAgo);
 
   await check('control: the records are registered before the publish', async () => {
     assert.ok(recordPointingAt(foreignDir), records().join(', '));
     assert.ok(recordPointingAt(leftover), records().join(', '));
     assert.ok(recordPointingAt(inUse), records().join(', '));
     for (const directory of abandoned) assert.ok(recordPointingAt(directory), `${directory}: ${records().join(', ')}`);
-    assert.equal(records().length, 6, records().join(', '));
+    assert.equal(records().length, 8, records().join(', '));
   });
 
   developerPushes('developer');
@@ -170,15 +190,27 @@ try {
       assert.equal(fs.existsSync(directory), false, `still there: ${directory}`);
       assert.equal(recordPointingAt(directory), undefined, records().join(', '));
     }
-    assert.deepEqual(fs.readdirSync(inCache).sort(), ['astroadmin-check-recent', 'something-else']);
+    assert.ok(!fs.existsSync(empty), 'an empty one goes too');
+    assert.ok(fs.existsSync(recent) && fs.existsSync(notOurs));
+  });
+
+  await check('an old folder that only has the name is not deleted, nor a locked worktree', async () => {
+    assert.deepEqual(kept.filter((directory) => !fs.existsSync(directory)).map((directory) => path.basename(directory)), []);
+    assert.equal(fs.readFileSync(path.join(notes, 'notes.txt'), 'utf-8'), 'mine');
+    for (const directory of [locked, alongside]) {
+      assert.ok(fs.existsSync(path.join(directory, 'worktree', 'a.md')), directory);
+      assert.ok(recordPointingAt(directory), records().join(', '));
+    }
   });
 
   await check('none of the worktrees the publish added is still registered', async () => {
     const listing = git(checkout, 'worktree', 'list', '--porcelain');
-    const ours = listing.split('\n').filter((line) => line.startsWith('worktree ') && /astroadmin-(view|rebase|check)-/.test(line) && !line.includes(path.basename(inUse)));
+    const ours = listing.split('\n').filter((line) => line.startsWith('worktree ') && /astroadmin-(view|rebase|check)-/.test(line) && ![inUse, locked, alongside].some((directory) => line.includes(path.basename(directory))));
     assert.deepEqual(ours, []);
-    assert.equal(records().length, 2, records().join(', '));
+    assert.equal(records().length, 4, records().join(', '));
   });
+  git(checkout, 'worktree', 'unlock', path.join(locked, 'worktree'));
+  for (const directory of [locked, alongside]) git(checkout, 'worktree', 'remove', '--force', path.join(directory, 'worktree'));
   git(checkout, 'worktree', 'remove', '--force', path.join(inUse, 'worktree'));
   fs.rmSync(inUse, { recursive: true, force: true });
 
@@ -207,11 +239,9 @@ try {
   });
   git(checkout, 'config', '--unset', 'includeIf.gitdir:**/worktrees/**.path');
 
-  console.log(`\n📊 ${passed} passed, ${failed} failed.`);
 } catch (error) {
-  console.error(error);
-  failed++;
+  await check('the file ran to its end', () => { throw error; });
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
-process.exitCode = failed > 0 ? 1 : 0;
+finish();

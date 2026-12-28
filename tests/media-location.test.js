@@ -7,6 +7,10 @@
  *
  * What was pushed is read from the bare remote, not from the checkout.
  *
+ * Also: the hidden copies a stopped server left beside a photo are deleted,
+ * never committed; and a commit about to be pushed that holds an earlier
+ * version with a location is named in a warning, not rewritten.
+ *
  *   bun tests/media-location.test.js
  */
 
@@ -16,6 +20,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
+import { createChecker } from './helpers/check.js';
 
 const astroadminRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-media-location-')));
@@ -114,18 +119,13 @@ function remoteHoldsPrivateText({ except = [] } = {}) {
 }
 const PUBLISHED_BEFORE = git(repoRoot, 'rev-parse', 'HEAD:site-a/public/images/published-before.jpg');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const historyWarning = (file) => ({
+  file,
+  code: 'location-in-history',
+  message: `An earlier version of ${file}, which records where it was taken, stays in the site's git history.`,
+});
+
+const { check, finish } = createChecker();
 
 console.log('\n🧪 photo locations, upload to publish\n' + '='.repeat(40));
 
@@ -197,13 +197,116 @@ await check('a photo already published and not changed is left alone', async () 
 });
 
 await check('a photo in a commit not yet pushed is cleaned in a new commit', async () => {
-  writeFile(projectRoot, 'public/images/committed-by-hand.jpg', PHOTO);
+  // Not PHOTO itself: the upstream already has those very bytes.
+  writeFile(projectRoot, 'public/images/committed-by-hand.jpg', Buffer.concat([PHOTO, Buffer.from('by hand')]));
   git(projectRoot, 'add', 'public/images/committed-by-hand.jpg');
   git(projectRoot, 'commit', '-qm', 'by hand');
   const { status, body } = await publish();
   assert.equal(status, 200, JSON.stringify(body));
   assert.equal(body.committed, true);
   assert.ok(!holdsPrivateText(pushed('public/images/committed-by-hand.jpg')));
+  assert.deepEqual(body.mediaWarnings, [historyWarning('public/images/committed-by-hand.jpg')]);
+  assert.ok(git(remoteDir, 'rev-list', '--objects', 'main').includes(git(repoRoot, 'rev-parse', 'HEAD~1:site-a/public/images/committed-by-hand.jpg')), 'control: it did reach the history');
+});
+
+await check('a location in an earlier unpushed commit is warned of, though the file is since deleted', async () => {
+  const commitByHand = (message) => {
+    git(projectRoot, 'add', '-A', '.');
+    git(projectRoot, 'commit', '-qm', message);
+  };
+  writeFile(projectRoot, 'public/images/café one.jpg', PHOTO.subarray(0, -1)); // bytes no other commit has
+  writeFile(projectRoot, 'public/images/fine.jpg', plainJpeg);
+  writeFile(repoRoot, 'elsewhere.jpg', Buffer.concat([PHOTO, Buffer.from('elsewhere')]));
+  commitByHand('added');
+  fs.rmSync(path.join(uploads, 'café one.jpg'));
+  commitByHand('deleted');
+  const committed = await post('/api/git/commit', { message: 'nothing to commit' });
+  assert.ok(!committed.body.committed, JSON.stringify(committed.body));
+  writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: Edited\n---\n');
+  const first = await publish();
+  assert.equal(first.body.pushed, true, JSON.stringify(first.body));
+  assert.deepEqual(first.body.mediaWarnings, [historyWarning('public/images/café one.jpg')]);
+  writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: Edited again\n---\n');
+  const second = await publish();
+  assert.equal(second.body.pushed, true, JSON.stringify(second.body));
+  assert.deepEqual(second.body.mediaWarnings, [], 'pushed now: said once');
+  fs.rmSync(path.join(repoRoot, 'elsewhere.jpg'));
+});
+
+await check('the same with a remote that is a URL, which has no @{upstream}', async () => {
+  git(repoRoot, 'config', 'branch.main.remote', remoteDir);
+  try {
+    writeFile(projectRoot, 'public/images/by-url.jpg', PHOTO.subarray(0, -2));
+    git(projectRoot, 'add', 'public/images/by-url.jpg');
+    git(projectRoot, 'commit', '-qm', 'by hand');
+    git(projectRoot, 'rm', '-q', 'public/images/by-url.jpg');
+    const { body } = await publish();
+    assert.equal(body.pushed, true, JSON.stringify(body));
+    assert.deepEqual(body.mediaWarnings, [historyWarning('public/images/by-url.jpg')]);
+  } finally {
+    git(repoRoot, 'config', 'branch.main.remote', 'origin');
+    git(repoRoot, 'fetch', '-q', 'origin');
+  }
+});
+
+await check('what a server that stopped half way left beside a photo is deleted, not committed', async () => {
+  const leftovers = ['.new.jpg.cleaning', '.new.jpg.uploading', '.kitchen-1700000000000.jpg.uploading', '.gone.webp.cleaning'];
+  const stopHere = () => {
+    writeFile(projectRoot, 'public/images/new.jpg', PHOTO);
+    for (const name of leftovers) writeFile(projectRoot, `public/images/${name}`, PHOTO.subarray(0, 3000));
+  };
+  // Not ours: another ending, no photo's name, or no leading dot.
+  const others = ['.notes.cleaning', 'cleaning.jpg.txt', '.hidden.jpg.bak', 'drop.jpg.uploading'];
+  for (const name of others) writeFile(projectRoot, `public/images/${name}`, 'kept');
+  stopHere();
+  const { status, body } = await publish();
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.mediaWarnings, []);
+  assert.ok(!holdsPrivateText(pushed('public/images/new.jpg')));
+  const published = git(remoteDir, 'ls-tree', '-r', '--name-only', 'main');
+  for (const name of leftovers) {
+    assert.ok(!published.includes(name), `${name} was published`);
+    assert.ok(!fs.existsSync(path.join(uploads, name)), name);
+  }
+  for (const name of others) assert.ok(published.includes(`public/images/${name}`), name);
+
+  // With cleaning switched off, and where git ignores them.
+  globalThis.stripLocationInTest = false;
+  try {
+    for (const name of leftovers) writeFile(projectRoot, `public/images/${name}`, 'half');
+    writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: Switched off\n---\n');
+    const switchedOff = await post('/api/git/commit', { message: 'Content commit' });
+    assert.equal(switchedOff.status, 200, JSON.stringify(switchedOff.body));
+    assert.deepEqual(fs.readdirSync(uploads).filter((name) => leftovers.includes(name)), []);
+  } finally {
+    globalThis.stripLocationInTest = undefined;
+  }
+  fs.writeFileSync(path.join(repoRoot, '.git/info/exclude'), '*.cleaning\n');
+  stopHere();
+  writeFile(projectRoot, 'public/images/new.jpg', Buffer.concat([PHOTO, Buffer.from('again')]));
+  const ignored = await publish();
+  assert.deepEqual(ignored.body.mediaWarnings, []);
+  assert.ok(pushed('public/images/new.jpg').includes('again') && !holdsPrivateText(pushed('public/images/new.jpg')));
+  fs.rmSync(path.join(repoRoot, '.git/info/exclude'));
+  fs.rmSync(path.join(uploads, '.gone.webp.cleaning'));
+});
+
+await check('a TIFF with a location, and a photo we cannot read, are published with a warning', async () => {
+  const packetLength = Buffer.alloc(4);
+  const xmp = Buffer.from('<x photoshop:City="Inventedville"/>');
+  packetLength.writeUInt32LE(xmp.length);
+  const tiff = Buffer.concat([
+    Buffer.from('49492a0008000000' + '0100' + 'bc020100', 'hex'), packetLength, Buffer.from('1a00000000000000', 'hex'), xmp,
+  ]);
+  writeFile(projectRoot, 'public/images/scan.TIFF', tiff);
+  writeFile(projectRoot, 'public/images/plain.tif', await sharp(plainJpeg).tiff().toBuffer());
+  writeFile(projectRoot, 'public/images/broken.webp', 'not really a photo');
+  const { status, body } = await publish();
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.mediaWarnings.map(({ file, code }) => [file, code]).sort(), [
+    ['public/images/broken.webp', 'not-checked'], ['public/images/scan.TIFF', 'location-not-removed'],
+  ]);
+  assert.ok(pushed('public/images/scan.TIFF').equals(tiff));
 });
 
 await check('one that cannot be cleaned is published, with a warning naming it', async () => {
@@ -252,5 +355,5 @@ await check('images.stripLocation: false keeps everything, at upload and at publ
 
 server.close();
 fs.rmSync(tempRoot, { recursive: true, force: true });
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+finish();
+process.exit();

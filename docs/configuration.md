@@ -421,17 +421,23 @@ before it is stored:
 The picture is not re-encoded. Its orientation, colour profile, copyright,
 artist, credit and other details stay, and a file with nothing to remove is
 stored byte for byte. JPEG, PNG, WebP, AVIF, GIF, MP4 and WebM files are
-covered, and photos embedded in an SVG.
+covered, and photos embedded in an SVG. Cleaning a photo that carries Content
+Credentials (C2PA) invalidates their signature.
 
 If a file holds a location that cannot be removed safely (a GoPro video's
-position track, say), the upload is refused and the editor is asked for a
+position track, or the subtitles some drones write), the upload is refused and the editor is asked for a
 copy without it.
 
 Publish and Commit check new and changed photos and videos under `git.paths`
-as well, for files that were copied in by hand. One that cannot be cleaned
-does not stop the publish: it is logged, and named in the publish response's
-`mediaWarnings`. Files already published are not changed, and neither
-is the repository's history.
+as well, for files that were copied in by hand, HEIC, MOV and TIFF among them
+(a TIFF is checked but not cleaned). One that cannot be cleaned or read
+does not stop the publish: it is logged, and the editor sees a warning that
+names it (`mediaWarnings` in the publish response). Files already published
+are not changed, and neither is the repository's history: if someone
+committed a photo with its location and that commit has not been pushed yet,
+the warning says so, even when a later commit cleans or deletes the photo.
+To keep it out of the public history, rewrite those commits before you
+publish.
 
 To keep everything the camera wrote:
 
