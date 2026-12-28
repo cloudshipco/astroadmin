@@ -21,6 +21,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const parserPath = path.join(repoRoot, 'server/utils/schema-parser.js');
@@ -58,18 +59,7 @@ const sites = siteNames.map((name) => makeSite(`site-${name}`, `${name}Field`));
 const expectedFields = siteNames.map((name) => [`${name}Field`]);
 const fieldsOf = (schemas) => Object.keys(schemas.posts.schema.properties);
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 /** Run `task` with the clock frozen. */
 async function frozen(task) {
@@ -140,6 +130,4 @@ try {
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
-
-console.log(`\n📊 ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exitCode = 1;
+finish();

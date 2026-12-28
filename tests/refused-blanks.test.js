@@ -21,6 +21,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-refused-blanks-')));
@@ -66,18 +67,7 @@ export const collections = {
 };
 `);
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 try {
   const { dropRefusedBlanks } = await import('../server/utils/content-validation.js');
@@ -212,6 +202,4 @@ try {
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
-
-console.log(`\n📊 ${passed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+finish();

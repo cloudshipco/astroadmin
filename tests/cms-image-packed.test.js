@@ -87,17 +87,13 @@ import { createRequire } from 'module';
 import net from 'net';
 import { createHash } from 'crypto';
 import sharp from 'sharp';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-cms-image-packed-')));
 const siteDir = path.join(workDir, 'site');
 
-let passed = 0;
-function check(name, fn) {
-  fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
-}
+const { check, finish } = createChecker();
 
 function run(command, args, cwd, envOverrides = {}) {
   const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', ...envOverrides };
@@ -958,8 +954,7 @@ try {
   await devChecks(' (NODE_ENV=production)', { NODE_ENV: 'production' }, 'late-prod.png');
   await devChecks(' (run from the parent directory with --root)', {}, 'late-root.png', { fromParent: true });
   await devChecks(' (no crop service)', {}, 'late-noservice.png', { cropService: false });
-
-  console.log(`\ncms-image-packed: ${passed} passed`);
 } finally {
   fs.rmSync(workDir, { recursive: true, force: true });
 }
+finish();

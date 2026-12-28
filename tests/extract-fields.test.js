@@ -15,6 +15,7 @@
 
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 // extractFields uses the browser's FormData (Bun's own cannot read a <form>),
@@ -34,19 +35,8 @@ const { generateForm, extractFields, extractFormData, setupFormHandlers, bindOri
 
 // Every check runs even after one fails, so a red run names every broken case
 // instead of stopping at the first.
-let passed = 0;
 let assertions = 0;
-const failures = [];
-function check(name, fn) {
-  try {
-    fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 function equal(actual, expected, message) {
   assertions++;
   assert.deepStrictEqual(actual, expected, message);
@@ -711,5 +701,5 @@ check('a non-string literal stored is kept as stored; an optional one with nothi
   equal('optionalVersion' in extractFormData(bare, typedLiteralSchema), false, 'control: an optional literal is not added');
 });
 
-console.log(`\n${passed} checks passed, ${failures.length} failed, ${assertions} assertions run`);
-if (failures.length > 0) process.exit(1);
+console.log(`\n${assertions} assertions run`);
+finish();

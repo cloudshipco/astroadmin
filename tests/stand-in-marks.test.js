@@ -24,6 +24,7 @@ import os from 'os';
 import path from 'path';
 import { parseAstroSchemas, IMAGE_MARKER } from '../server/utils/schema-parser.js';
 import { isAstroImageField } from '../ui/form-generator.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-stand-in-marks-'));
@@ -85,12 +86,7 @@ function makeSite(name, zodVersion) {
   return root;
 }
 
-let passed = 0;
-async function check(name, fn) {
-  await fn();
-  passed++;
-  console.log(`✅ ${name}`);
-}
+const { check, finish } = createChecker();
 
 try {
   for (const zodVersion of [3, 4]) {
@@ -143,11 +139,7 @@ try {
       assert.ok(branches.some((node) => node?.['x-astroadmin-date'] === true), JSON.stringify(props.when));
     });
   }
-
-  console.log(`\n${passed} passed`);
-} catch (error) {
-  console.error(`\n❌ ${error.message}`);
-  process.exitCode = 1;
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

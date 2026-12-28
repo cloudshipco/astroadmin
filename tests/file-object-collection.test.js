@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-file-object-')));
@@ -98,19 +99,11 @@ writeProjectFile('src/content/team.toml', '[zoe]\nname = "Zoe"\n');
 const PETS_JSON = '{ "dogs": [{ "id": "rex" }], "cats": [{ "id": "tom" }] }\n';
 writeProjectFile('src/content/pets.json', PETS_JSON);
 
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
+const checker = createChecker();
+const check = (name, run) => checker.check(name, () => {
   writeProjectFile('src/content/people.json', PEOPLE_JSON);
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failures.push(name);
-    console.log(`❌ ${name}\n   ${String(error.stack || error.message).split('\n').slice(0, 25).join('\n   ')}`);
-  }
-}
+  return run();
+});
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -286,7 +279,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} passed, ${failures.length} failed\n`);
-process.exit(failures.length > 0 ? 1 : 0);
+checker.finish();

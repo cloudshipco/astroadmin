@@ -28,6 +28,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-new-entry-')));
@@ -78,18 +79,7 @@ const HOME = {
 };
 writeProjectFile('src/content/pages/home.json', `${JSON.stringify(HOME, null, 2)}\n`);
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 /** Poll a JSON file until `predicate` holds for it (saves are debounced). */
 async function waitForSaved(relativePath, predicate, what) {
@@ -288,6 +278,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+finish();

@@ -106,8 +106,6 @@ import dot from '../assets/dot.png';
     const leftovers = fs.existsSync(cache) ? fs.readdirSync(cache).filter((name) => name.startsWith('astroadmin-doctor-')) : [];
     assert.deepEqual(leftovers, []);
   });
-
-  finish();
 } finally {
   if (attached) {
     try {
@@ -118,3 +116,4 @@ import dot from '../assets/dot.png';
   }
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
+finish();

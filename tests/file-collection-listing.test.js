@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-file-listing-')));
@@ -73,17 +74,7 @@ writeProjectFile('src/content/people.json', JSON.stringify(people, null, 2));
 writeProjectFile('src/content/pages/home.md', '---\ntitle: Home\n---\nHome.\n');
 writeProjectFile('src/content/pages/about.md', '---\ntitle: About\n---\nAbout.\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { getCollectionEntriesWithPreview, getAllCollections, loadSchemas } = await import('../server/utils/collections.js');
 await loadSchemas();
@@ -185,7 +176,5 @@ await check('an undeclared collection is still refused', async () => {
   await assert.rejects(() => getCollectionEntriesWithPreview('nope'), (error) => error.code === 'INVALID_CONTENT_PATH');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
 fs.rmSync(projectRoot, { recursive: true, force: true });
-process.exit(process.exitCode || 0);
+finish();

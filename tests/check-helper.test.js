@@ -45,6 +45,22 @@ try {
     }
   });
 
+  check('with stopAtFailure the first failure ends the file, after its cleanup, and the counts are reported', () => {
+    for (const [name, failing] of [
+      ['stop-sync', "check('bad', () => { throw new Error('boom'); });"],
+      ['stop-async', "await check('bad', async () => { throw new Error('boom'); });"],
+    ]) {
+      const run = runCase(name, `const stopping = createChecker({ stopAtFailure: true }); { const { check } = stopping; check('first', () => {});
+try { ${failing} check('later', () => {}); } finally { console.log('cleaned up'); } }\nstopping.finish(); finish();`);
+      assert.equal(run.status, 1, run.output);
+      assert.match(run.output, /✅ first/);
+      assert.match(run.output, /❌ bad\n.*boom/);
+      assert.match(run.output, /cleaned up/);
+      assert.doesNotMatch(run.output, /✅ later/);
+      assert.match(run.output, /without finish\(\): 1 passed, 1 failed so far/);
+    }
+  });
+
   check('a file that checked nothing exits non-zero', () => {
     const run = runCase('none', 'finish();');
     assert.equal(run.status, 1, run.output);

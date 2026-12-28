@@ -34,6 +34,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -50,18 +51,7 @@ window.confirm = () => true;
 
 const fg = await import('../ui/form-generator.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message.split('\n').slice(0, 12).join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const toSchema = (zodSchema) => z.toJSONSchema(zodSchema, { reused: 'inline', unrepresentable: 'any', io: 'input' });
 
@@ -421,5 +411,4 @@ await check('a stored "" in a nullable list is kept while its row is untouched',
   assert.deepStrictEqual(fg.extractFormData(form, schema).words, ['', null, 'x', null]);
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+finish();

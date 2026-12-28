@@ -25,11 +25,17 @@ import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const childZod = process.argv[2] === '--zod' ? Number(process.argv[3]) : null;
+const checker = createChecker();
+
 if (childZod === null) {
-  const statuses = [4, 3].map((zodVersion) => spawnSync(process.execPath, [import.meta.path, '--zod', String(zodVersion)], { stdio: 'inherit' }).status);
-  const failed = statuses.filter((status) => status !== 0).length;
-  console.log(`\n📊 zod versions: ${2 - failed} passed, ${failed} failed`);
-  process.exit(failed === 0 ? 0 : 1);
+  for (const zodVersion of [4, 3]) {
+    checker.check(`zod ${zodVersion}: its checks, above, all passed`, () => {
+      const result = spawnSync(process.execPath, [import.meta.path, '--zod', String(zodVersion)], { stdio: 'inherit' });
+      assert.equal(result.status, 0, `exit ${result.status} ${result.signal ?? ''}`);
+    });
+  }
+  checker.finish();
+  process.exit(process.exitCode ?? 0);
 }
 
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `aa-nested-dates-zod${childZod}-`)));
@@ -71,8 +77,7 @@ export const collections = {
 `);
 const pagePath = path.join(projectRoot, 'src/content/pages/home.md');
 
-const { check: checkNamed, finish } = createChecker();
-const check = (name, run) => checkNamed(`[zod ${childZod}] ${name}`, run);
+const check = (name, run) => checker.check(`[zod ${childZod}] ${name}`, run);
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -275,4 +280,4 @@ await check('an untouched save is byte-identical', async () => {
 });
 
 server.close();
-process.exit(finish().failed > 0 ? 1 : 0);
+checker.finish();

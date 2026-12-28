@@ -19,6 +19,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-traversal-')));
@@ -90,17 +91,7 @@ const sentinels = {
   [path.join(outsideRoot, 'secret.md')]: fs.readFileSync(path.join(outsideRoot, 'secret.md'), 'utf8'),
 };
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -502,6 +493,4 @@ await check('no probe file was written anywhere in the project', async () => {
 
 server.close();
 fs.rmSync(scratch, { recursive: true, force: true });
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(process.exitCode || 0);
+finish();

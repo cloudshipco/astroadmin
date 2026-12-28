@@ -15,16 +15,21 @@
  * `finally` blocks and servers' closes still run, and nothing here sets the
  * exit code back to 0, so a failure the file records itself still counts.
  *
+ * A file whose checks build on each other's state passes
+ * `{ stopAtFailure: true }`: the first failed check then throws, so cleanup
+ * runs and the file ends, without finish(), reporting the counts so far.
+ *
  * Not a test file: run-unit does not run it.
  */
 
 /**
+ * @param {{stopAtFailure?: boolean}} [options]
  * @returns {{
  *   check: (name: string, run: () => unknown) => unknown,
  *   finish: () => {passed: number, failed: number},
  * }} `check` returns a promise when `run` does, else undefined.
  */
-export function createChecker() {
+export function createChecker({ stopAtFailure = false } = {}) {
   let passed = 0;
   let failed = 0;
   let pending = 0;
@@ -51,12 +56,17 @@ export function createChecker() {
     logError(`❌ ${name}\n   ${error?.stack || error?.message || error}`);
   }
 
+  function failCheck(name, error) {
+    fail(name, error);
+    if (stopAtFailure) throw new Error(`Stopped: later checks depend on "${name}"`);
+  }
+
   function check(name, run) {
     let result;
     try {
       result = run();
     } catch (error) {
-      fail(name, error);
+      failCheck(name, error);
       return undefined;
     }
     if (typeof result?.then !== 'function') {
@@ -64,7 +74,7 @@ export function createChecker() {
       return undefined;
     }
     pending++;
-    return Promise.resolve(result).then(() => pass(name), (error) => fail(name, error)).finally(() => { pending--; });
+    return Promise.resolve(result).then(() => pass(name), (error) => failCheck(name, error)).finally(() => { pending--; });
   }
 
   function finish() {

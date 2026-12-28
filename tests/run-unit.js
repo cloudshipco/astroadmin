@@ -3,7 +3,8 @@
  * several at a time (tests/helpers/run-files.js), and prints one line per
  * file, the output of any that failed, and a summary. Exits non-zero if a
  * file fails, times out or does not run, if no file matched, or if a
- * tests/*.test.js file is in none of the lists below.
+ * tests/*.test.js file is in none of the lists below or does not count its
+ * checks with tests/helpers/check.js.
  *
  *   npm test, npm run test:unit      FAST_TESTS: every change
  *   npm run test:slow                SLOW_TESTS: before a release
@@ -29,7 +30,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultJobs, listProblems, positiveInteger, runFiles } from './helpers/run-files.js';
+import { checkerProblems, defaultJobs, listProblems, positiveInteger, runFiles } from './helpers/run-files.js';
 
 const testsDirectory = path.dirname(fileURLToPath(import.meta.url));
 
@@ -119,7 +120,10 @@ if (names.length === 0) {
   if (failed.length > 0) process.exitCode = 1;
 }
 
-const problems = listProblems({ FAST_TESTS, SLOW_TESTS, DB_TESTS }, fs.readdirSync(testsDirectory));
+const fileNames = fs.readdirSync(testsDirectory);
+const testSources = Object.fromEntries(fileNames.filter((name) => name.endsWith('.test.js'))
+  .map((name) => [name, fs.readFileSync(path.join(testsDirectory, name), 'utf8')]));
+const problems = [...listProblems({ FAST_TESTS, SLOW_TESTS, DB_TESTS }, fileNames), ...checkerProblems(testSources)];
 if (problems.length > 0) {
   console.log(`\n${problems.join('\n')}`);
   process.exitCode = 1;

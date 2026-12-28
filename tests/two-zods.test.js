@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isAstroImageField } from '../ui/form-generator.js';
 import { parseAstroSchemas } from '../server/utils/schema-parser.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const realModules = path.join(repoRoot, 'node_modules');
@@ -70,18 +71,7 @@ export const collections = {
 };
 `;
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${String(error.message).slice(0, 1500)}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const zodMajor = (schema) => (schema._zod ? 4 : 3);
 const referenced = (node) => node?.referenceCollection
@@ -192,6 +182,4 @@ export const collections = {
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
-
-console.log(`\n📊 ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exitCode = 1;
+finish();

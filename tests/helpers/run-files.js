@@ -58,6 +58,21 @@ export function listProblems(lists, fileNames) {
   ].sort();
 }
 
+/**
+ * The test files that keep their own count of checks. Every one must use
+ * createChecker (tests/helpers/check.js) and call its finish(), or its last
+ * line can read as green after a failure (#94).
+ * @param {Record<string, string>} sources - file contents by file name
+ * @returns {string[]}
+ */
+export function checkerProblems(sources) {
+  return Object.entries(sources)
+    .filter(([name, source]) => name.endsWith('.test.js')
+      && !(/^import \{ createChecker \} from '\.\/helpers\/check\.js';$/m.test(source) && /^(\w+\.)?finish\(\);$/m.test(source)))
+    .map(([name]) => `${name} does not count its checks with createChecker() and finish() (tests/helpers/check.js)`)
+    .sort();
+}
+
 function lastLines(file, count) {
   return fs.readFileSync(file, 'utf8').trimEnd().split('\n').slice(-count).join('\n');
 }

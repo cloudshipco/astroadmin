@@ -25,6 +25,7 @@ import matter from 'gray-matter';
 import { z as z3 } from 'zod/v3';
 import { parseAstroSchemas } from '../server/utils/schema-parser.js';
 import { serializeMarkdown } from '../server/utils/content-format.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-date-marker-'));
@@ -56,12 +57,7 @@ const fieldsSource = `{
     stringDay: z.string().date().optional(),
   }`;
 
-let passed = 0;
-async function check(name, fn) {
-  await fn();
-  passed++;
-  console.log(`✅ ${name}`);
-}
+const { check, finish } = createChecker();
 
 try {
   fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(tmpRoot, 'node_modules'), 'dir');
@@ -159,9 +155,7 @@ export const collections = {
     const quoted = matter("---\ntitle: T\nunion: '2026-02-01'\n---\nBody\n").data;
     assert.equal(schema.safeParse(quoted).success, false, 'control: a quoted date fails the schema');
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

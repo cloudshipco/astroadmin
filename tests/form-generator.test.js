@@ -13,20 +13,10 @@
 
 import assert from 'node:assert';
 import { generateForm, generateFields, cleanEmptyValues } from '../ui/form-generator.js';
+import { createChecker } from './helpers/check.js';
 
 // Every check runs even after one fails, so a red run names every broken case.
-let passed = 0;
-const failures = [];
-function check(name, fn) {
-  try {
-    fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 
 // --- Input type carries the schema type ------------------------------------
 // extractFields coerces a value to a number only when the element is
@@ -786,7 +776,4 @@ check('a textarea value starting with a line break keeps it: one extra break aft
   assert.equal(content('notes'), 'bar\nbaz', 'control: no extra break when the value does not start with one');
 });
 
-console.log('\n========================================\n');
-console.log(`📊 ${passed} checks passed, ${failures.length} failed.`);
-if (failures.length > 0) process.exit(1);
-
+finish();

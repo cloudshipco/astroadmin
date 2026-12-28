@@ -13,6 +13,7 @@
 
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -35,18 +36,7 @@ const {
   localeToOpen,
 } = await import('../ui/content-problems.js');
 
-let passed = 0;
-const failures = [];
-function check(name, fn) {
-  try {
-    fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 
 // Block arrays carry blockTypes (the dashboard adds it from the discriminated
 // unions); without it the renderer does not draw them as blocks.
@@ -344,18 +334,7 @@ async function topLevelListProblems(zodSchema, entry) {
   return { form, validation };
 }
 
-async function checkAsync(name, fn) {
-  try {
-    await fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-    failures.push(name);
-  }
-}
-
-await checkAsync('a top-level inline list item\'s problem is marked on that item, and its summary line focuses it', async () => {
+await check('a top-level inline list item\'s problem is marked on that item, and its summary line focuses it', async () => {
   const { form, validation } = await topLevelListProblems(z.array(z.string().min(1)), ['First', '', 'Third']);
   assert.deepEqual(validation.issues.map((issue) => issue.path), ['[1]'], 'control: the validator reports the item as [1]');
   const itemInput = form.querySelector('[name="items[1]"]');
@@ -371,7 +350,7 @@ await checkAsync('a top-level inline list item\'s problem is marked on that item
   assert.equal(form.querySelector('[name="items[0]"]').getAttribute('aria-invalid'), null, 'control: another item is not marked');
 });
 
-await checkAsync('a whole top-level inline list\'s problem names it, without marking an object entry\'s `items` field', async () => {
+await check('a whole top-level inline list\'s problem names it, without marking an object entry\'s `items` field', async () => {
   const { form } = await topLevelListProblems(z.array(z.string()), ['a']);
   assert.ok(findFieldForPath(form, '[3]') === form.querySelector('[data-field="items"]'), 'an item not rendered does not find its list');
   const objectForm = document.createElement('form');
@@ -381,7 +360,7 @@ await checkAsync('a whole top-level inline list\'s problem names it, without mar
 
 const cardItem = z.object({ title: z.string().min(1), note: z.string().optional() });
 
-await checkAsync('a top-level card list item\'s problem is marked on its card, and its summary line goes there', async () => {
+await check('a top-level card list item\'s problem is marked on its card, and its summary line goes there', async () => {
   const { form, validation } = await topLevelListProblems(z.array(cardItem), [{ title: 'One' }, { title: '' }, { title: 'Three' }]);
   assert.deepEqual(validation.issues.map((issue) => issue.path), ['[1].title'], 'control: the validator reports [1].title');
   const cards = [...form.querySelectorAll('[data-field="_root"] .array-card')];
@@ -396,7 +375,7 @@ await checkAsync('a top-level card list item\'s problem is marked on its card, a
   assert.equal(line.textContent.startsWith('2 › Title'), true, line.textContent);
 });
 
-await checkAsync('a whole top-level card list\'s problem is marked on the list', async () => {
+await check('a whole top-level card list\'s problem is marked on the list', async () => {
   const { form, validation } = await topLevelListProblems(z.array(cardItem).min(2), [{ title: 'One' }]);
   assert.deepEqual(validation.issues.map((issue) => issue.path), [''], 'control: the validator reports the whole list as ""');
   assert.ok(findFieldForPath(form, '') === form.querySelector('[data-array-cards][data-field="_root"]'), '"" does not find the card list');
@@ -404,5 +383,4 @@ await checkAsync('a whole top-level card list\'s problem is marked on the list',
   assert.equal(form.querySelectorAll('.field-problem').length, 1);
 });
 
-console.log(`\n📊 ${passed} passed, ${failures.length} failed.`);
-if (failures.length > 0) process.exitCode = 1;
+finish();

@@ -20,23 +20,26 @@
 
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
+import { createChecker } from './helpers/check.js';
 
 const ZONES = ['Europe/London', 'America/New_York', 'UTC'];
 
+const checker = createChecker();
+
 if (!process.env.AA_DATE_ROUND_TRIP_ZONE) {
-  let failedZones = 0;
   for (const zone of ZONES) {
-    const result = spawnSync(process.execPath, [import.meta.path], {
-      env: { ...process.env, TZ: zone, AA_DATE_ROUND_TRIP_ZONE: zone },
-      encoding: 'utf8',
+    checker.check(`${zone}: its checks, above, all passed`, () => {
+      const result = spawnSync(process.execPath, [import.meta.path], {
+        env: { ...process.env, TZ: zone, AA_DATE_ROUND_TRIP_ZONE: zone },
+        encoding: 'utf8',
+      });
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      assert.equal(result.status, 0, `exit ${result.status} ${result.signal ?? ''}`);
     });
-    process.stdout.write(result.stdout);
-    process.stderr.write(result.stderr);
-    if (result.status !== 0) failedZones++;
   }
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${ZONES.length - failedZones} of ${ZONES.length} zones passed.\n`);
-  process.exit(failedZones === 0 ? 0 : 1);
+  checker.finish();
+  process.exit(process.exitCode ?? 0);
 }
 
 // --- Child: one time zone ---------------------------------------------------
@@ -56,18 +59,7 @@ const { generateForm, extractFormData, bindOriginalValues } = await import('../u
 const { serializeJson, serializeMarkdown, orderLike } = await import('../server/utils/content-format.js');
 const matter = (await import('gray-matter')).default;
 
-let passed = 0;
-let failed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ [${zone}] ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ [${zone}] ${name}\n   ${String(error.stack || error.message).split('\n').join('\n   ')}`);
-  }
-}
+const check = (name, run) => checker.check(`[${zone}] ${name}`, run);
 
 /** Render `data` into a real form, optionally edit it, and read it back. */
 function renderAndExtract(schema, data, edit = () => {}) {
@@ -230,5 +222,4 @@ check('a zoneless stored timestamp is shown as UTC, as the serialiser reads it',
   assert.equal(form.querySelector('[name="when"]').value, '2026-07-01T12:30');
 });
 
-console.log(`[${zone}] ${passed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+checker.finish();

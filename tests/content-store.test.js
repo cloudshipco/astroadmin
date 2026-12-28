@@ -26,18 +26,10 @@ import {
 } from '../server/utils/content.js';
 import { getCollectionEntries } from '../server/utils/collections.js';
 import { countAll } from '../server/utils/db.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.message}`);
-    process.exit(1);
-  }
-}
+// Later checks use what earlier ones wrote, so the first failure ends the file.
+const { check, finish } = createChecker({ stopAtFailure: true });
 
 console.log('\n🧪 Content store round-trip\n' + '='.repeat(40));
 
@@ -113,6 +105,5 @@ await check('delete removes entry and is idempotent-guarded', async () => {
   await assert.rejects(() => deleteContent('pages', 'about', null), /not found/i, 'second delete rejects');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed. Total rows remaining: ${countAll()}\n`);
-process.exit(0);
+console.log(`\nTotal rows remaining: ${countAll()}`);
+finish();

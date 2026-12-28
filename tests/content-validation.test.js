@@ -20,6 +20,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-validate-'));
@@ -137,18 +138,7 @@ const saveHandler = routeHandler(contentRouter, '/:collection/:slug', 'post');
 const updateHandler = routeHandler(contentRouter, '/:collection/:slug', 'put');
 
 // Every check runs even after one fails, so a red run names every broken case.
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 
 
 const VALID_HOME = '---\ntitle: Home\nblocks:\n  - type: hero\n    title: Welcome\n---\n';
@@ -383,13 +373,7 @@ await check('a date saved from the date input validates in both collections', as
   assert.equal((await validateStoredEntry('posts', 'first')).status, 'valid');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failures.length} failed.\n`);
-if (failures.length > 0) process.exitCode = 1;
-
-} catch (error) {
-  console.error(error);
-  process.exitCode = 1;
 } finally {
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
+finish();

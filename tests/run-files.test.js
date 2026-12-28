@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createChecker } from './helpers/check.js';
-import { defaultJobs, listProblems, positiveInteger } from './helpers/run-files.js';
+import { checkerProblems, defaultJobs, listProblems, positiveInteger } from './helpers/run-files.js';
 
 const { check, finish } = createChecker();
 const engine = path.join(import.meta.dir, 'helpers/run-files.js');
@@ -181,6 +181,21 @@ fs.writeFileSync(os.tmpdir() + '/leftover', ''); fs.appendFileSync(${JSON.string
       'new.test.js is in no list in tests/run-unit.js',
     ]);
     assert.deepEqual(listProblems({ FAST: ['a', 'b'], SLOW: ['new'] }, files), []);
+  });
+
+  check('a test file that keeps its own count, or never calls finish(), is a problem; every real one is fine (#94)', () => {
+    const imported = "import { createChecker } from './helpers/check.js';\n";
+    assert.deepEqual(checkerProblems({
+      'own-count.test.js': 'let passed = 0;\nfinish();\n',
+      'mentions-it.test.js': '// createChecker, one day\nfinish();\n',
+      'no-finish.test.js': `${imported}createChecker();\n// finish();\n`,
+      'good.test.js': `${imported}const { check, finish } = createChecker();\nfinish();\n`,
+      'wrapped.test.js': `${imported}const checker = createChecker();\nchecker.finish();\n`,
+      'helper.js': '',
+    }).map((problem) => problem.split(' ')[0]), ['mentions-it.test.js', 'no-finish.test.js', 'own-count.test.js']);
+    const testFiles = fs.readdirSync(import.meta.dir).filter((name) => name.endsWith('.test.js'));
+    assert.ok(testFiles.length > 100, 'control: the real files were read');
+    assert.deepEqual(checkerProblems(Object.fromEntries(testFiles.map((name) => [name, fs.readFileSync(path.join(import.meta.dir, name), 'utf8')]))), []);
   });
 
   check('jobs: half the cores, between 1 and 4, and half that on a busy machine, said aloud; a bad number is refused', () => {

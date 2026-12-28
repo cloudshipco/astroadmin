@@ -22,19 +22,9 @@ import assert from 'node:assert';
 import matter from 'gray-matter';
 import { serializeMarkdown, serializeJson, orderLike, sameValue } from '../server/utils/content-format.js';
 import { datesAsStored } from '../server/utils/content-dates.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-let failed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${String(error.stack || error.message).split('\n').join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 /** What the store reads back from a markdown file (a fresh options object skips gray-matter's cache). */
 const readBack = (text) => {
@@ -192,6 +182,4 @@ check('serializeMarkdown writes an own __proto__ key, edited or not', () => {
   assert.deepEqual(Object.keys(readBack(fresh).data), ['title', '__proto__'], fresh);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failed} failed.\n`);
-if (failed > 0) process.exitCode = 1;
+finish();

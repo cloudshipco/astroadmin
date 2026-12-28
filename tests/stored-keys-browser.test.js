@@ -201,4 +201,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-process.exit(finish().failed > 0 ? 1 : 0);
+finish();

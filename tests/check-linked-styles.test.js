@@ -50,6 +50,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { linkNodeModules } from './link-node-modules.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-check-linked-styles-')));
@@ -118,12 +119,7 @@ function readBuilt(distDir) {
   return parts.join('\n');
 }
 
-let passed = 0;
-async function check(name, fn) {
-  await fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
-}
+const { check, finish } = createChecker();
 
 try {
   // The layout precondition: nothing above both but the filesystem root.
@@ -339,13 +335,8 @@ import { Decorated } from '../decorated.ts';
     const control = await checkSite();
     assert.strictEqual(control.success, true, `control: with it committed, it builds: ${String(control.rawOutput).slice(-2000)}`);
   });
-
-  console.log(`\n✅ check-linked-styles: ${passed} passed`);
-} catch (error) {
-  console.error(error);
-  console.error(`\n❌ check-linked-styles: failed after ${passed} passed`);
-  process.exitCode = 1;
 } finally {
   fs.rmSync(workDir, { recursive: true, force: true });
   fs.rmSync(checkTmpDir, { recursive: true, force: true });
 }
+finish();

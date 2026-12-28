@@ -23,6 +23,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-check-'));
@@ -141,19 +142,8 @@ async function publish() {
   return res;
 }
 
-let passed = 0;
-// Failure sentinel: already reported by check(), unwinds to the finally cleanup.
-class CheckFailed extends Error {}
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    throw new CheckFailed(name);
-  }
-}
+// Later checks use what earlier ones wrote, so the first failure ends the file.
+const { check, finish } = createChecker({ stopAtFailure: true });
 
 try {
 
@@ -609,12 +599,7 @@ await check("no check rewrote the site's own Astro cache", () => {
   assert.equal(fileHash(liveCacheFile), liveCacheBefore);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-
-} catch (error) {
-  if (!(error instanceof CheckFailed)) console.error(error);
-  process.exitCode = 1;
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
+finish();

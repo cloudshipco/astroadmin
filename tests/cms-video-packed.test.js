@@ -45,18 +45,14 @@ import net from 'net';
 import sharp from 'sharp';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const fixtures = path.join(repoRoot, 'tests/fixtures/video');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-cms-video-packed-')));
 const siteDir = path.join(workDir, 'site');
 
-let passed = 0;
-async function check(name, fn) {
-  await fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
-}
+const { check, finish } = createChecker();
 
 function run(command, args, cwd, envOverrides = {}) {
   const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', ...envOverrides };
@@ -547,10 +543,9 @@ import CmsVideo from 'astroadmin/components/CmsVideo.astro';
     dev.kill();
     spawnSync('node', [astroBin, 'dev', 'stop', ...rootArgs], { cwd: workDir, encoding: 'utf8' });
   }
-
-  console.log(`\n${passed} passed`);
 } finally {
   await browser?.close();
   server?.stop(true);
   fs.rmSync(workDir, { recursive: true, force: true });
 }
+finish();

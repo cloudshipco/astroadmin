@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -77,18 +78,7 @@ writeProjectFile('src/content/settings.json', SETTINGS_JSON);
 const personPath = path.join(projectRoot, 'src/content/people/ada.json');
 writeProjectFile('src/content/people/ada.json', `${JSON.stringify({ id: 'person-1', name: 'Ada' }, null, 2)}\n`);
 
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failures.push(name);
-    console.log(`❌ ${name}\n   ${String(error.stack || error.message).split('\n').join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const formGenerator = await import('../ui/form-generator.js');
 const { generateForm, extractFormData, setupFormHandlers, bindOriginalValues } = formGenerator;
@@ -211,7 +201,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} passed, ${failures.length} failed\n`);
-if (failures.length > 0) process.exitCode = 1;
+finish();

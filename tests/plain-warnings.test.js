@@ -23,6 +23,7 @@ import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z as z4 } from 'zod';
 import { z as z3 } from 'zod/v3';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -33,18 +34,7 @@ const validateAgainstSchema = (schema, data) => contentValidation.validateAgains
 const { refusalText } = await import('../server/api/publish.js');
 const { showEntryProblems, renderPublishProblems } = await import('../ui/content-problems.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').slice(0, 14).join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 /** The one issue a value raises under `field`. */
 async function issueFor(z, schema, value) {
@@ -203,5 +193,4 @@ await check('a publish refusal is worded the same, in the panel and as text', ()
   ].join('\n'));
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exitCode = 1;
+finish();
