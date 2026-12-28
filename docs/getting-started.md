@@ -148,7 +148,7 @@ stays local. See [Git and publishing](./configuration.md#git-and-publishing).
 ## When something is wrong
 
 ```bash
-npx astroadmin doctor
+npx --no astroadmin doctor
 ```
 
 checks the setup, builds the site, and reports problems such as a missing

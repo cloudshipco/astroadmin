@@ -20,6 +20,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { linkNodeModules } from './link-node-modules.js';
+import { createChecker } from './helpers/check.js';
 
 if (process.platform !== 'darwin') {
   console.log('⚠️  doctor-cross-device: needs hdiutil (macOS); NOT RUN on this platform.');
@@ -39,17 +40,7 @@ function writeFile(root, relativePath, content) {
   fs.writeFileSync(fullPath, content);
 }
 
-let passed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 let attached = false;
 try {
@@ -116,8 +107,7 @@ import dot from '../assets/dot.png';
     assert.deepEqual(leftovers, []);
   });
 
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
+  finish();
 } finally {
   if (attached) {
     try {

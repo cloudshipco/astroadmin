@@ -22,9 +22,13 @@
 
 import assert from 'assert';
 import fs from 'fs';
+import fsPromises from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
+import { createChecker } from './helpers/check.js';
+
+const { check, finish } = createChecker();
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const fixtures = path.join(repoRoot, 'tests/fixtures/video');
@@ -70,18 +74,6 @@ const MB = 1024 * 1024;
 /** The real MP4's bytes, padded to `size` (its ftyp box is untouched). */
 function paddedMp4(size) {
   return Buffer.concat([MP4, Buffer.alloc(size - MP4.length)]);
-}
-
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
 }
 
 const { createServer } = await import('../server/index.js');
@@ -258,6 +250,37 @@ await check('a video\'s metadata and delete go through the shared filename guard
   assert.equal(fs.existsSync(path.join(projectRoot, 'public', body.image.url)), false);
 });
 
-server.close();
+// The upload's temporary folder is removed when the response closes, and by
+// the route when it ends. Two removals of one folder at once fail now and then
+// (Bun: EFAULT from about 1 in 100), and an unhandled rejection from either
+// ends the whole server (#95). Every removal is made to fail here, so the
+// result does not depend on which one loses the race.
+await check('a failed removal of the temporary upload folder never ends the server', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  const originalRm = fsPromises.rm;
+  let refusedRemovals = 0;
+  fsPromises.rm = async (target, options) => {
+    await originalRm(target, options);
+    if (!path.basename(String(target)).startsWith('astroadmin-upload-')) return;
+    refusedRemovals++;
+    throw Object.assign(new Error('EFAULT: bad address, rm'), { code: 'EFAULT' });
+  };
+  try {
+    const { status, body } = await upload(WEBM, 'cleanup.webm');
+    assert.equal(status, 200, JSON.stringify(body));
+    // The route's own removal is after the response: give it time to reject.
+    await Bun.sleep(100);
+  } finally {
+    fsPromises.rm = originalRm;
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.ok(refusedRemovals > 0, 'a removal was made to fail (control)');
+  assert.deepEqual(unhandled.map((reason) => reason.code), [], 'an unhandled rejection would have ended the server');
+});
+
+server.closeAllConnections();
+await new Promise((resolve) => server.close(resolve));
 fs.rmSync(projectRoot, { recursive: true, force: true });
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
+finish();

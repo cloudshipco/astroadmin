@@ -253,7 +253,7 @@ reaches the output.
    HTML:
 
    ```bash
-   npx astroadmin doctor
+   npx --no astroadmin doctor
    ```
 
 2. Prove the annotations are visually inert. Build the site before and

@@ -19,7 +19,7 @@ and pushing with git.
   variables, authentication, git and publishing.
 - [Deploy adapters](./deploy-adapters.md): publishing without a host that
   builds on push.
-- [Doctor](./doctor.md): `npx astroadmin doctor` and each of its checks.
+- [Doctor](./doctor.md): `npx --no astroadmin doctor` and each of its checks.
 
 Bugs and questions go to
 [GitHub issues](https://github.com/cloudshipco/astroadmin/issues).

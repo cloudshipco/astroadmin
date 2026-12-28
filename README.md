@@ -65,7 +65,7 @@ npx astroadmin dev --no-astro
 
 ```bash
 # Check the site's setup and click-to-edit coverage
-npx astroadmin doctor
+npx --no astroadmin doctor
 ```
 
 The default login is `admin` / `admin`. Before the editor is reachable from
@@ -208,7 +208,7 @@ and [doctor](./docs/doctor.md).
 running at the URL in `preview.url` (port 4321 by default).
 
 **A click in the preview does nothing, or the first publish on a new host
-fails.** Run `npx astroadmin doctor`.
+fails.** Run `npx --no astroadmin doctor`.
 
 ## Hosted version
 

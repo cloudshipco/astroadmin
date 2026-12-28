@@ -1,0 +1,73 @@
+/**
+ * The shared check helper (tests/helpers/check.js, #94): what a test file's
+ * exit code and last line are when its checks pass, when one fails (sync and
+ * async), when none ran, when finish() is never reached, when a check was not
+ * awaited, and when the file records a failure itself. Each case is a real
+ * child process, since the exit code is the thing under test.
+ *
+ *   bun tests/check-helper.test.js
+ */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createChecker } from './helpers/check.js';
+
+const { check, finish } = createChecker();
+const helper = path.join(import.meta.dir, 'helpers/check.js');
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-check-helper-'));
+
+function runCase(name, source) {
+  const file = path.join(scratch, `${name}.js`);
+  fs.writeFileSync(file, `import { createChecker } from ${JSON.stringify(helper)};\nconst { check, finish } = createChecker();\n${source}`);
+  const run = spawnSync(process.execPath, [file], { encoding: 'utf8' });
+  return { status: run.status, output: `${run.stdout}${run.stderr}`, lastLine: run.stdout.trim().split('\n').pop() };
+}
+
+try {
+  check('passing sync and async checks exit 0', () => {
+    const run = runCase('pass', "check('a', () => {}); await check('b', async () => {}); finish();");
+    assert.equal(run.status, 0, run.output);
+    assert.equal(run.lastLine, '2 passed, 0 failed.');
+  });
+
+  check('a failing check exits non-zero, the rest still run and so do finally blocks', () => {
+    for (const [name, failing] of [
+      ['sync', "check('bad', () => { throw new Error('boom'); });"],
+      ['async', "await check('bad', async () => { throw new Error('boom'); });"],
+    ]) {
+      const run = runCase(name, `try { ${failing} check('good', () => {}); } finally { console.log('cleaned up'); }\nfinish();`);
+      assert.equal(run.status, 1, run.output);
+      assert.equal(run.lastLine, '1 passed, 1 failed.');
+      assert.match(run.output, /❌ bad\n.*boom/);
+      assert.match(run.output, /cleaned up/);
+    }
+  });
+
+  check('a file that checked nothing exits non-zero', () => {
+    const run = runCase('none', 'finish();');
+    assert.equal(run.status, 1, run.output);
+    assert.match(run.output, /no check ran/);
+  });
+
+  check('a file that ends without finish() exits non-zero', () => {
+    const run = runCase('unfinished', "check('a', () => {});");
+    assert.equal(run.status, 1, run.output);
+    assert.match(run.output, /ended without finish\(\)/);
+  });
+
+  check('a check nobody awaited exits non-zero, though it would have passed', () => {
+    const run = runCase('pending', "check('slow', async () => { await Bun.sleep(20); }); finish();");
+    assert.equal(run.status, 1, run.output);
+    assert.match(run.output, /not awaited/);
+  });
+
+  check('a failure the file records itself is not cleared', () => {
+    const run = runCase('own-failure', "check('a', () => {}); process.exitCode = 1; finish();");
+    assert.equal(run.status, 1, run.output);
+  });
+} finally {
+  fs.rmSync(scratch, { recursive: true, force: true });
+}
+finish();

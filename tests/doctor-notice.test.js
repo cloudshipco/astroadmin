@@ -8,6 +8,7 @@
 
 import assert from 'assert';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/dashboard' });
 globalThis.window = window;
@@ -22,17 +23,7 @@ const pass = (id) => ({ id, title: id, severity: 'pass' });
 
 const partial = { status: 'ok', commit: 'abc1234', coverage: { covered: 0, total: 31 }, results: [pass('block-index'), coverageWarn, pass('click-to-edit-links')] };
 
-let passed = 0;
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 console.log('\n🧪 doctor: the editor notice\n' + '='.repeat(40));
 
@@ -84,6 +75,5 @@ check('text from the result is set as text, never parsed as markup', () => {
   assert.match(notice.textContent, /<img src=x/);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();
 await window.happyDOM.close();

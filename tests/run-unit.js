@@ -1,40 +1,43 @@
 /**
- * Runs the fast, server-less tests one after another, each as its own
- * `bun tests/<name>.test.js` process (never `bun test`, which sets
- * NODE_ENV=test for every spawned astro build; see CLAUDE.md), and prints
- * one line per file plus a summary. Exits non-zero if any file fails.
+ * Runs the tests, each file as its own `bun tests/<name>.test.js` process,
+ * several at a time (tests/helpers/run-files.js), and prints one line per
+ * file, the output of any that failed, and a summary. Exits non-zero if a
+ * file fails, times out or does not run, if no file matched, or if a
+ * tests/*.test.js file is in none of the lists below.
  *
- * `npm test` and `npm run test:unit` both run this.
+ *   npm test, npm run test:unit      FAST_TESTS: every change
+ *   npm run test:slow                SLOW_TESTS: before a release
+ *   npm run test:db                  DB_TESTS: the shelved SQLite store
  *
- * Not listed, deliberately: the shelved SQLite store (`npm run test:db`:
- * content-store, loader, schema-parser-db; and loader-node, which runs under
- * `node`), and the slow ones that run full Astro builds or a browser
- * (publish-check, publish-refusal-reasons, publish-refusal-paths,
- * check-linked-styles, cms-image-packed, cms-video-packed, astro-bin,
- * component-preview, dev-toolbar, cli-dev, doctor-*, video-picker-browser,
- * dashboard-layout-browser, autosave-leave-browser, login-browser,
- * image-astro-fields,
- * image-field-astro). Run those by name before a release. Every other
- * tests/*.test.js file is in FAST_TESTS below.
+ *   bun tests/run-unit.js git ui     only files whose name contains a word
+ *   bun tests/run-unit.js --slow doctor
+ *   bun tests/run-unit.js --jobs 1   one at a time (or ASTROADMIN_TEST_JOBS;
+ *                                    default half the cores, at most 4,
+ *                                    and half that on a busy machine)
  *
- * Three fast tests need a browser: image-serving checks in Chromium that an
- * uploaded SVG runs no script, and fails (never skips) without one,
- * image-focal-browser drives the library's focal point panel (~3 s), and
- * image-crop-preview-browser measures the crop previews (~4 s). All use
- * CHROMIUM_PATH, else a headless shell in Playwright's cache
+ * A file has 5 minutes (15 for a slow one), or ASTROADMIN_TEST_TIMEOUT_MS.
+ *
+ * Fast tests build no more than a trivial site. Three need a browser:
+ * image-serving checks in Chromium that an uploaded SVG runs no script, and
+ * fails (never skips) without one, image-focal-browser drives the library's
+ * focal point panel, and image-crop-preview-browser measures the crop
+ * previews. All use CHROMIUM_PATH, else a headless shell in Playwright's cache
  * (tests/chromium-path.js); get one with
  * `npx playwright-core install chromium-headless-shell`.
- *
- *   bun tests/run-unit.js            every file below
- *   bun tests/run-unit.js git ui     only files whose name contains a word
  */
-import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultJobs, listProblems, positiveInteger, runFiles } from './helpers/run-files.js';
 
 const testsDirectory = path.dirname(fileURLToPath(import.meta.url));
 
+// The longest first, so none of them is left running alone at the end.
 const FAST_TESTS = [
+  'publish-force-push', 'publish-dirty-checkout', 'publish-sync', 'git-hardening',
+  'image-crop-preview-browser', 'image-focal-browser', 'image-serving',
+  'git-paths-commit', 'git-nested-repos', 'publish-filters',
+  'check-helper', 'run-files',
   'content-files', 'content-round-trip', 'serializer-fidelity', 'save-body', 'save-order',
   'file-entry-id', 'file-entry-keys', 'export-files', 'import-files',
   'form-generator', 'collection-label', 'extract-fields', 'untouched-fields', 'untouched-structure',
@@ -49,40 +52,70 @@ const FAST_TESTS = [
   'preview-click', 'preview-cache-bust', 'preview-routes',
   'markdown-transforms', 'markdown-body-not-named', 'focus-editor-field',
   'api-basics', 'api-response', 'login-log', 'rate-limit', 'untrusted-proxy', 'trust-proxy-config', 'cross-origin', 'auth',
-  'error-paths', 'image-serving', 'image-symlink', 'image-picker-astro', 'image-metadata',
-  'image-focal-browser', 'image-crop-preview-browser', 'image-service',
+  'error-paths', 'image-symlink', 'image-picker-astro', 'image-metadata',
+  'image-service',
   'video-upload', 'git-api', 'git-subdir', 'git-subdir-routes',
-  'git-paths-scope', 'git-paths-commit', 'git-log-limit', 'git-environment', 'git-hardening', 'git-nested-repos', 'checkout-lock', 'publish-sync', 'publish-dirty-checkout', 'publish-filters', 'publish-force-push', 'publish-worktrees', 'publish-bodies',
+  'git-paths-scope', 'git-log-limit', 'git-environment', 'checkout-lock', 'publish-worktrees', 'publish-bodies',
   'publish-message', 'publish-api', 'publish-failure', 'publish-live-status',
-  'deploy',
+  'deploy', 'doctor-coverage', 'doctor-notice',
   'build-failure', 'build-deploy-responses', 'production-build',
 ];
 
-const filters = process.argv.slice(2);
-const selected = filters.length === 0
-  ? FAST_TESTS
-  : FAST_TESTS.filter((name) => filters.some((word) => name.includes(word)));
+// Full Astro builds, a real `astro dev`, an npm install, or a long browser run.
+const SLOW_TESTS = [
+  'publish-check', 'publish-refusal-reasons', 'publish-refusal-paths', 'check-linked-styles', 'astro-bin',
+  'cms-image-packed', 'cms-video-packed', 'image-astro-fields', 'image-field-astro',
+  'component-preview', 'dev-toolbar', 'cli-dev',
+  'doctor-cli', 'doctor-publish', 'doctor-static', 'doctor-images', 'doctor-cross-device',
+  'autosave-leave-browser', 'video-picker-browser', 'dashboard-layout-browser', 'login-browser',
+];
 
-const failures = [];
-const started = Date.now();
-for (const name of selected) {
-  const file = path.join(testsDirectory, `${name}.test.js`);
-  const fileStarted = Date.now();
-  const run = spawnSync(process.execPath, [file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const seconds = ((Date.now() - fileStarted) / 1000).toFixed(1);
-  const passed = run.status === 0;
-  console.log(`${passed ? 'ok  ' : 'FAIL'} ${name} (${seconds}s)`);
-  if (!passed) failures.push({ name, output: `${run.stdout}${run.stderr}` });
+// Run by `npm run test:db`, which gives each its environment.
+const DB_TESTS = ['content-store', 'loader', 'schema-parser-db', 'loader-node'];
+
+// Files that run after the rest, one at a time with nothing beside them.
+const SERIAL_REASONS = {
+  'cli-dev': 'fixed ports 3727, 3728, 4727 and 4729',
+  'component-preview': 'fixed ports 4728 and 4729 (4729 is cli-dev\'s too)',
+  'dev-toolbar': 'fixed ports 3741 and 4741-4745',
+  'doctor-publish': 'asserts that a scan is cut off within 500-1000 ms',
+};
+
+const words = process.argv.slice(2);
+function takeOption(name, takesValue) {
+  const index = words.indexOf(name);
+  if (index === -1) return undefined;
+  const [, value] = words.splice(index, takesValue ? 2 : 1);
+  return takesValue ? value ?? '' : true;
 }
 
-for (const { name, output } of failures) {
-  console.log(`\n--- ${name} ---\n${output.split('\n').slice(-40).join('\n')}`);
-}
-const totalSeconds = ((Date.now() - started) / 1000).toFixed(0);
-console.log(`\n${selected.length - failures.length} of ${selected.length} files passed in ${totalSeconds}s.`);
-if (selected.length === 0) {
-  console.log('No test file matched; nothing ran.');
+const slow = takeOption('--slow', false) === true;
+const jobsOption = takeOption('--jobs', true) ?? process.env.ASTROADMIN_TEST_JOBS;
+const { jobs, note } = jobsOption === undefined
+  ? defaultJobs()
+  : { jobs: positiveInteger(jobsOption, '--jobs / ASTROADMIN_TEST_JOBS'), note: null };
+if (note !== null) console.log(note);
+const timeoutOption = process.env.ASTROADMIN_TEST_TIMEOUT_MS;
+const timeoutMs = timeoutOption === undefined
+  ? (slow ? 15 : 5) * 60 * 1000
+  : positiveInteger(timeoutOption, 'ASTROADMIN_TEST_TIMEOUT_MS');
+const unknownOption = words.find((word) => word.startsWith('-'));
+if (unknownOption !== undefined) throw new Error(`Unknown option ${unknownOption}`);
+
+const list = slow ? SLOW_TESTS : FAST_TESTS;
+const names = words.length === 0 ? list : list.filter((name) => words.some((word) => name.includes(word)));
+if (names.length === 0) {
+  console.log(`No ${slow ? 'slow' : 'fast'} test file matched; nothing ran.`);
   process.exitCode = 1;
-} else if (failures.length > 0) {
+} else {
+  const { failed } = await runFiles({
+    directory: testsDirectory, names, serial: Object.keys(SERIAL_REASONS), jobs, timeoutMs,
+  });
+  if (failed.length > 0) process.exitCode = 1;
+}
+
+const problems = listProblems({ FAST_TESTS, SLOW_TESTS, DB_TESTS }, fs.readdirSync(testsDirectory));
+if (problems.length > 0) {
+  console.log(`\n${problems.join('\n')}`);
   process.exitCode = 1;
 }
