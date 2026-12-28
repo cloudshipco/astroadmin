@@ -219,7 +219,7 @@ await check('picker: "New..." passes the whole collection name after the first c
   const opened = [];
   let handler = null;
   const documentStub = { getElementById: (id) => (id === 'pageSelector' ? { addEventListener: (type, fn) => { if (type === 'change') handler = fn; } } : null) };
-  new Function('document', 'loadEntry', 'loadVirtualPage', 'openNewItemModal', 'splitEntryValue', 'entryValue', 'currentCollection', 'currentSlug', handlerSource)(
+  new Function('document', 'loadEntry', 'loadVirtualPage', 'startNewEntry', 'splitEntryValue', 'entryValue', 'currentCollection', 'currentSlug', handlerSource)(
     documentStub, () => {}, () => {}, (collection) => opened.push(collection), splitEntryValue, entryValue, null, null,
   );
   handler({ target: { value: 'new:articles' } });
