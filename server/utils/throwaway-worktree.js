@@ -12,7 +12,9 @@
  * WORKTREE_PREFIXES, under a directory the admin makes them in
  * (worktreeRoots). One whose directory is still there is another process's
  * check in progress (the doctor CLI) unless it is over ABANDONED_AFTER_MS
- * old: not every root is one the system sweeps.
+ * old: not every root is one the system sweeps. A name and an age prove
+ * nothing, so such a directory goes only when it is empty or holds a worktree
+ * and nothing else (isAbandonedWorktree).
  */
 
 import fs from 'fs';
@@ -149,7 +151,7 @@ export async function removeWorktree(runGit, { tempDir, worktreeDir }, adminDir)
  * admin's own worktree directories over ABANDONED_AFTER_MS old, then the
  * records of its worktrees whose directories are gone. A younger directory
  * may be another process's check in progress, and a locked record is left
- * alone, as is anything not made by the admin. Never throws.
+ * alone with its directory, as is anything not made by the admin. Never throws.
  * @param {(args: string[]) => Promise<string>} runGit - git in the checkout
  */
 export async function removeOwnStaleWorktrees(runGit) {
@@ -194,12 +196,38 @@ function removeAbandonedDirectories(root) {
       // Its own time: set when the worktree was made in it, and not since.
       const stat = fs.statSync(directory, { throwIfNoEntry: false });
       if (!stat || Date.now() - stat.mtimeMs < ABANDONED_AFTER_MS) continue;
+      const contents = fs.readdirSync(directory);
+      if (contents.length === 0) {
+        fs.rmdirSync(directory);
+        continue;
+      }
+      if (contents.length !== 1 || contents[0] !== 'worktree' || !isAbandonedWorktree(path.join(directory, 'worktree'))) continue;
       fs.rmSync(directory, { recursive: true, force: true });
       console.log(`Removed a throwaway worktree left behind earlier (${directory})`);
     } catch (error) {
       // someone else's, in a shared temporary directory
       console.error('Could not remove a throwaway worktree left behind:', error.message);
     }
+  }
+}
+
+/**
+ * Whether a directory is a linked worktree that its repository knows (its
+ * `.git` file names a record under `worktrees`, and that record names it
+ * back) and nobody has locked. One whose repository or record is gone cannot
+ * be told from a folder someone copied, and stays.
+ */
+function isAbandonedWorktree(worktreeDir) {
+  try {
+    const gitFile = path.join(worktreeDir, '.git');
+    if (!fs.lstatSync(worktreeDir).isDirectory() || !fs.lstatSync(gitFile).isFile()) return false;
+    const record = worktreeAdminDir(worktreeDir);
+    if (!record || path.basename(path.dirname(record)) !== 'worktrees' || fs.existsSync(path.join(record, 'locked'))) return false;
+    if (!fs.existsSync(path.join(record, 'commondir'))) return false;
+    const namedBack = path.resolve(record, fs.readFileSync(path.join(record, 'gitdir'), 'utf-8').trim());
+    return fs.realpathSync(namedBack) === fs.realpathSync(gitFile);
+  } catch {
+    return false; // something is missing or cannot be read
   }
 }
 
