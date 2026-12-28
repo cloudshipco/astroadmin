@@ -25,12 +25,16 @@ function browsersCache() {
   return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'ms-playwright');
 }
 
-/** The executable inside a chromium_headless_shell-<revision> folder, per platform. */
+/**
+ * The executable inside a chromium_headless_shell-<revision> folder, per
+ * platform: Playwright's current layout, then the one it used up to about
+ * revision 1194.
+ */
 function shellExecutables() {
   if (process.platform === 'darwin') {
     return process.arch === 'arm64'
-      ? ['chrome-headless-shell-mac-arm64/chrome-headless-shell']
-      : ['chrome-headless-shell-mac-x64/chrome-headless-shell'];
+      ? ['chrome-headless-shell-mac-arm64/chrome-headless-shell', 'chrome-mac/headless_shell']
+      : ['chrome-headless-shell-mac-x64/chrome-headless-shell', 'chrome-mac/headless_shell'];
   }
   if (process.platform === 'linux') {
     return process.arch === 'arm64'
