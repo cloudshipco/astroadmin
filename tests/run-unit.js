@@ -12,7 +12,8 @@
  *   bun tests/run-unit.js git ui     only files whose name contains a word
  *   bun tests/run-unit.js --slow doctor
  *   bun tests/run-unit.js --jobs 1   one at a time (or ASTROADMIN_TEST_JOBS;
- *                                    default half the cores, at most 4)
+ *                                    default half the cores, at most 4,
+ *                                    and half that on a busy machine)
  *
  * A file has 5 minutes (15 for a slow one), or ASTROADMIN_TEST_TIMEOUT_MS.
  *
@@ -90,7 +91,10 @@ function takeOption(name, takesValue) {
 
 const slow = takeOption('--slow', false) === true;
 const jobsOption = takeOption('--jobs', true) ?? process.env.ASTROADMIN_TEST_JOBS;
-const jobs = jobsOption === undefined ? defaultJobs() : positiveInteger(jobsOption, '--jobs / ASTROADMIN_TEST_JOBS');
+const { jobs, note } = jobsOption === undefined
+  ? defaultJobs()
+  : { jobs: positiveInteger(jobsOption, '--jobs / ASTROADMIN_TEST_JOBS'), note: null };
+if (note !== null) console.log(note);
 const timeoutOption = process.env.ASTROADMIN_TEST_TIMEOUT_MS;
 const timeoutMs = timeoutOption === undefined
   ? (slow ? 15 : 5) * 60 * 1000

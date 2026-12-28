@@ -18,9 +18,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/** Half the cores, at least 1 and at most 4: other work shares the machine. */
-export function defaultJobs(cores = os.availableParallelism()) {
-  return Math.max(1, Math.min(4, Math.floor(cores / 2)));
+/**
+ * Half the cores, at least 1 and at most 4: other work shares the machine.
+ * Half that again when the machine already has more to run than cores (its
+ * 1-minute load average), which would otherwise push tests past their own
+ * deadlines.
+ * @returns {{jobs: number, note: string|null}} the note says why there are fewer
+ */
+export function defaultJobs(cores = os.availableParallelism(), load = os.loadavg()[0]) {
+  const usual = Math.max(1, Math.min(4, Math.floor(cores / 2)));
+  const jobs = load > cores ? Math.max(1, Math.floor(usual / 2)) : usual;
+  if (jobs === usual) return { jobs, note: null };
+  return { jobs, note: `The machine is busy (load ${load.toFixed(0)} on ${cores} cores): running ${jobs} at a time, not ${usual}.` };
 }
 
 /** A whole number above 0 from an option or environment value; throws otherwise. */

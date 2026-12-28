@@ -183,8 +183,11 @@ fs.writeFileSync(os.tmpdir() + '/leftover', ''); fs.appendFileSync(${JSON.string
     assert.deepEqual(listProblems({ FAST: ['a', 'b'], SLOW: ['new'] }, files), []);
   });
 
-  check('jobs: half the cores, between 1 and 4; anything but a whole number above 0 is refused', () => {
-    assert.deepEqual([1, 2, 4, 10, 64].map((cores) => defaultJobs(cores)), [1, 1, 2, 4, 4]);
+  check('jobs: half the cores, between 1 and 4, and half that on a busy machine, said aloud; a bad number is refused', () => {
+    assert.deepEqual([1, 2, 4, 10, 64].map((cores) => defaultJobs(cores, 0)), [1, 1, 2, 4, 4].map((jobs) => ({ jobs, note: null })));
+    assert.deepEqual(defaultJobs(10, 10), { jobs: 4, note: null });
+    assert.deepEqual(defaultJobs(10, 325), { jobs: 2, note: 'The machine is busy (load 325 on 10 cores): running 2 at a time, not 4.' });
+    assert.equal(defaultJobs(2, 50).jobs, 1);
     for (const bad of ['0', '-1', '2.5', 'x', '']) assert.throws(() => positiveInteger(bad, 'jobs'), /jobs must be/);
     assert.equal(positiveInteger('3', 'jobs'), 3);
   });
