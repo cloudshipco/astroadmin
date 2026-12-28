@@ -11,6 +11,7 @@ import fs from 'fs/promises';
 import { config, getConfig } from '../config.js';
 import { loadSchemas } from '../utils/collections.js';
 import { withCheckoutWrite } from '../utils/checkout-lock.js';
+import { partialPathFor } from '../utils/clean-changed-media.js';
 import { cleanMedia } from '../utils/media-metadata.js';
 import { isPlainObject } from '../utils/plain-object.js';
 import { CROP_SIDES, parseCrop } from '../../components/crop.js';
@@ -660,12 +661,13 @@ router.get('/', async (req, res) => {
  * Move a complete upload from its temporary folder into the site: copied to a
  * hidden name beside its destination, then renamed (the temporary folder can
  * be on another filesystem, where a rename fails), all inside a checkout hold.
+ * If the server stops in between, the next publish deletes the hidden copy.
  * `cleaned`, when there is one, is stored instead of the uploaded bytes.
  */
 async function installUpload(uploadedPath, directory, filename, cleaned) {
   const targetPath = path.join(directory, filename);
   await assertImageInside(directory, targetPath);
-  const partialPath = path.join(directory, `.${filename}.uploading`);
+  const partialPath = partialPathFor(targetPath, 'uploading');
   await withCheckoutWrite(async () => {
     try {
       if (cleaned) await fs.writeFile(partialPath, cleaned, { flag: 'wx' });

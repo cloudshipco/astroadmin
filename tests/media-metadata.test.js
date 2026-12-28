@@ -33,23 +33,13 @@ import path from 'path';
 import zlib from 'zlib';
 import sharp from 'sharp';
 import { cleanMedia, findLocation } from '../server/utils/media-metadata.js';
+import { createChecker } from './helpers/check.js';
 
 const fixtures = path.join(import.meta.dir, 'fixtures');
 const fixture = (name) => fs.readFileSync(path.join(fixtures, 'location', name));
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-media-metadata-'));
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 function installed(command, args) {
   try {
@@ -426,6 +416,227 @@ await check('a photo embedded in an SVG is cleaned; a plain SVG is untouched', a
   assertUntouched(svg('<g latitude="1"><text>State &amp; City</text></g>'));
 });
 
+// --- Wherever a location is ----------------------------------------------------------------------------
+
+const isoBox = (type, ...parts) => {
+  const body = Buffer.concat(parts);
+  return Buffer.concat([u32(body.length + 8), text(type), body]);
+};
+const iptcValue = (dataset, value) => Buffer.concat([Buffer.from([0x1c, 2, dataset]), u16(value.length), text(value)]);
+const heic = fixture('apple.heic');
+const cleanHeic = cleanMedia(heic).buffer;
+const mp4With = (...boxes) => Buffer.concat([plainMp4, ...boxes]);
+/** The clip with a track's sample entry renamed, and its data. */
+const mp4WithTrack = (type, samples) => Buffer.concat([
+  Buffer.from(plainMp4.toString('latin1').replace('avc1\0\0\0\0\0\0', `${type}\0\0\0\0\0\0`), 'latin1'), isoBox('mdat', text(samples)),
+]);
+const svg = (body) => text(`<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">${body}</svg>`);
+const locatedPhoto = withSegments(smallJpeg, exifSegment(photoTiff(false)));
+
+/** Every form of a location the module knows, as bytes. */
+const LOCATION_FORMS = {
+  'an EXIF block': photoTiff(true),
+  'a photo with EXIF': locatedPhoto,
+  'an XMP packet': xmpWithPlace,
+  'XMP in UTF-16': Buffer.from(xmpWithPlace.toString('latin1'), 'utf16le'),
+  'XMP latitude under another prefix': text(' drone-dji:Latitude="12.345678" drone-dji:Longitude="98.765432" '),
+  'an XMP place name': text('<photoshop:City>Inventedville</photoshop:City>'),
+  'IPTC place names': Buffer.concat([iptcValue(90, 'Inventedville'), iptcValue(101, 'Nowhereland')]),
+  'a (c)xyz box': isoBox('\xa9xyz', Buffer.from([0, 18, 0x15, 0xc7]), text('-12.3456-098.7654/')),
+  'an ISO 6709 position': text('-12.3456-098.7654+010.000/'),
+  'a loci box': isoBox('loci', Buffer.from([0, 0, 0, 0, 0x15, 0xc7, 0, 0]), LOCI_POSITION, Buffer.alloc(4), text('earth\0\0')),
+  'base64 of a photo': text(`"data:image/jpeg;base64,${locatedPhoto.toString('base64')}"`),
+  'escaped base64 of a photo': text(`"data:image/jpeg;base64,${encodeURIComponent(locatedPhoto.toString('base64'))}"`),
+  'a raw profile in hex': text(`Raw profile type exif\0\nexif\n  900\n${photoTiff(false).toString('hex')}\n`),
+};
+/** Every sort of place in a file: image data, a value, a box or chunk or segment nobody knows, padding, the end. */
+const CARRIERS = {
+  'a JPEG comment': (form) => withSegments(jpeg, segment(0xfe, form)),
+  'a JPEG segment of no known type': (form) => withSegments(jpeg, segment(0xe9, form)),
+  'a JPEG quantisation table': (form) => withSegments(jpeg, segment(0xdb, form)),
+  'an EXIF description': (form) => withSegments(jpeg, exifSegment(tiff(true, [[[0x010e, 2, form.length, form]]]))),
+  'the end of a JPEG': (form) => Buffer.concat([jpeg, form]),
+  'a PNG chunk of no known type': (form) => withChunks(png, pngChunk('juNk', form)),
+  'PNG image data': (form) => withChunks(png, pngChunk('IDAT', form)),
+  'compressed PNG text': (form) => withChunks(png, pngChunk('zTXt', Buffer.concat([text('Comment\0\0'), zlib.deflateSync(form)]))),
+  'a GIF comment': (form) => Buffer.concat([
+    text('GIF89a\x01\0\x01\0\0\0\0\x21\xfe'),
+    ...Array.from({ length: Math.ceil(form.length / 255) }, (_, index) => form.subarray(index * 255, index * 255 + 255))
+      .flatMap((part) => [Buffer.from([part.length]), part]),
+    text('\0;'),
+  ]),
+  'video data': (form) => mp4With(isoBox('mdat', form)),
+  'a top-level box of no known type': (form) => mp4With(isoBox('abcd', form)),
+  'a free box': (form) => mp4With(isoBox('free', form)),
+  'a skip box in a movie': (form) => mp4With(isoBox('moov', isoBox('skip', form))),
+  'a free box in user data': (form) => mp4With(isoBox('moov', isoBox('udta', isoBox('free', form)))),
+  'an unknown box in a movie': (form) => mp4With(isoBox('moov', isoBox('trak', isoBox('abcd', form)))),
+  'an unknown box in a HEIC': (form) => Buffer.concat([cleanHeic, isoBox('abcd', form)]),
+  'the end of a HEIC': (form) => Buffer.concat([cleanHeic, text('\0\0\0\0'), form]),
+  'a WebM Void': (form) => Buffer.concat([
+    Buffer.from('1a45dfa3801853806701ffffffffffffffec10', 'hex').subarray(0, -1), u32(0x10000000 + form.length), form,
+  ]),
+  'a WebM element of no known type': (form) => Buffer.concat([Buffer.from('1a45dfa3801853806701ffffffffffffff4242', 'hex'), u32(0x10000000 + form.length), form]),
+};
+await check('a file holding a location in any form, anywhere, is never called clean', () => {
+  const outcomes = {};
+  for (const [place, carry] of Object.entries(CARRIERS)) {
+    assertUntouched(carry(text('nothing to see here, 1.25')));
+    for (const [name, form] of Object.entries(LOCATION_FORMS)) {
+      const sample = carry(form);
+      const { status, buffer } = cleanMedia(sample);
+      assert.ok(status === 'cleaned' || status === 'location-left', `${name} in ${place}: ${status}`);
+      if (status === 'cleaned') assert.ok(!buffer.includes(form), `${name} in ${place} is still there`);
+      assert.equal(findLocation(sample).location, true, `${name} in ${place}`);
+      assert.equal(findLocation(buffer).location, status === 'location-left', `${name} in ${place}, after`);
+      outcomes[status] = (outcomes[status] || 0) + 1;
+    }
+  }
+  console.log(`   ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.cleaned > 20 && outcomes['location-left'] > 20);
+});
+
+await check('no false alarm: 600 files of random image data, 150 MB', () => {
+  const seed = crypto.createHash('sha256').update('no false alarm').digest();
+  const cipher = crypto.createCipheriv('aes-256-ctr', seed, Buffer.alloc(16));
+  const random = (size) => cipher.update(Buffer.alloc(size));
+  // As compressed data: any bytes, but in a JPEG scan each 0xff is followed by a zero.
+  const scan = (bytes) => {
+    for (let at = bytes.indexOf(0xff); at !== -1; at = bytes.indexOf(0xff, at + 1)) bytes[at] = 0xfe;
+    return bytes;
+  };
+  const scanHeader = segment(0xda, Buffer.from([1, 1, 0, 0, 63, 0]));
+  const makers = [
+    (bytes) => Buffer.concat([Buffer.from([0xff, 0xd8]), scanHeader, scan(bytes), Buffer.from([0xff, 0xd9])]),
+    (bytes) => withChunks(png, pngChunk('IDAT', bytes)),
+    (bytes) => Buffer.concat([isoBox('ftyp', text('avif\0\0\0\0avifmif1')), isoBox('mdat', bytes)]),
+    (bytes) => mp4With(isoBox('mdat', bytes)),
+    (bytes) => Buffer.concat([text('RIFF'), u32(bytes.length + 12, true), text('WEBPVP8 '), u32(bytes.length, true), bytes]),
+    // Printable text, the likeliest to look like a form: base64 digits, signs and points.
+    (bytes) => mp4With(isoBox('mdat', Buffer.from(bytes.subarray(0, 64 * 1024).toString('base64')))),
+  ];
+  for (let round = 0; round < 600; round++) {
+    const sample = makers[round % makers.length](random(256 * 1024));
+    assert.equal(cleanMedia(sample).status, 'clean', `round ${round}`);
+  }
+});
+
+await check('a motion photo\'s video inside a HEIC box, or after its boxes, is cleaned', () => {
+  for (const sample of [
+    Buffer.concat([cleanHeic, isoBox('mpvd', fixture('udta.mp4'))]),
+    Buffer.concat([cleanHeic, fixture('udta.mp4')]),
+    Buffer.concat([cleanHeic, isoBox('sefd', text('MotionPhoto_Data'), fixture('udta.mp4'))]),
+  ]) {
+    assert.ok(sample.includes(LOCI_POSITION), 'positive control');
+    const { status, buffer } = cleanMedia(sample);
+    assert.equal(status, 'cleaned');
+    assert.ok(!buffer.includes(LOCI_POSITION));
+    assert.equal(buffer.length, sample.length);
+  }
+});
+
+const POSITION_CAPTIONS = [
+  'HOME(98.7654,-12.3456) 2026.01.02 14:11:51\nGPS(98.7654,-12.3457,16) BAROMETER:1.9',
+  'F/2.8, SS 206.14, ISO 100, EV 0, GPS (98.7654, 12.3456, 16), D 24.26m, H 6.00m',
+  '[iso : 110] [shutter : 1/200.0] [latitude : 12.345678] [longtitude : 98.765432] [altitude: 85.4]',
+  'Longitude: 98.765432 Latitude: 12.345678',
+  'LAT 12.3456 LON -98.7654',
+  '30 km/h N12.3456 W98.7654',
+  '12.3456\u00b0 S, 98.7654\u00b0 W',
+  '12\u00b020\'44"S 98\u00b045\'55"W',
+  'here: -12.345678, 98.765432',
+];
+const ORDINARY_CAPTIONS = [
+  'Turn on the GPS and follow the signs.', 'GPS version 2.30, from 4.50 a month', 'GPS (3.125 GHz)',
+  'Pi is 3.14159, and e is 2.71828.', '3.1416, 2.7183', 'We drove home 12.500 miles, 3.250 of them on foot',
+  'Lat pulldowns: 12.500 kg, then a long 15.000 kg', 'at 20.5\u00b0 North of here it is 30\u00b0', 'GPS(0.000000,0.000000,0) no fix',
+  '00:00:01.000, 00:00:02.500', 'x264 psy_rd=1.00:0.00 qcomp=0.600, 0.700',
+];
+await check('a subtitle track with positions is a location; one that only talks of GPS is not', () => {
+  for (const type of ['tx3g', 'text', 'sbtl']) {
+    for (const caption of POSITION_CAPTIONS) {
+      const sample = mp4WithTrack(type, `\0\x20Hello.\0\x40${Buffer.from(caption).toString('latin1')}`);
+      assert.equal(cleanMedia(sample).status, 'location-left', caption);
+      assert.equal(findLocation(sample).location, true, caption);
+    }
+    for (const caption of ORDINARY_CAPTIONS) assertUntouched(mp4WithTrack(type, `\0\x40${Buffer.from(caption).toString('latin1')}`));
+  }
+  const webm = (caption) => Buffer.concat([
+    Buffer.from('1a45dfa3801853806701ffffffffffffff1f43b675', 'hex'), u32(0x10000000 + caption.length), text(caption),
+  ]);
+  assert.equal(cleanMedia(webm(POSITION_CAPTIONS[1])).status, 'location-left');
+  assertUntouched(webm(ORDINARY_CAPTIONS[0]));
+});
+
+await check('a map drawn as an SVG is not where a photo was taken', () => {
+  assertUntouched(svg('<circle data-lat="12.345678" data-lon="98.765432"/><path d="M10-12.3456-098.7654 5.12345,6.12345"/><text>GPS 12.345678, 98.765432</text>'));
+});
+
+await check('photos in an SVG are cleaned whatever their data: URL says, wherever it is', () => {
+  const base64 = locatedPhoto.toString('base64');
+  for (const body of [
+    `<image href="data:img/jpeg;base64,${base64}"/>`,
+    `<image href="data:;base64,${base64}"/>`,
+    `<image href="DATA:image/jpeg;charset=utf-8;BASE64, ${base64}"/>`,
+    `<rect style="fill:red;background:url(data:image/png;base64,iVBORw0KGgo=), url('data:image/jpeg;base64,${base64}')"/>`,
+    `<style>rect { background: url(data:image/jpeg;base64,${base64}) }</style>`,
+    `<style><![CDATA[rect { background: url(data:image/jpeg;base64,${base64}) }]]></style>`,
+    `<!-- data:image/jpeg;base64,${base64} -->`,
+    `<image href="data:image/svg+xml;base64,${svg(`<image href="data:image/jpeg;base64,${base64}"/>`).toString('base64')}"/>`,
+  ]) {
+    const sample = svg(body);
+    const { status, buffer } = cleanMedia(sample);
+    assert.equal(status, 'cleaned', body.slice(0, 80));
+    assert.equal(buffer.length, sample.length);
+    assert.equal(findLocation(buffer).location, false);
+    assert.ok(!Buffer.from(base64, 'base64').equals(Buffer.from(/base64,\s*(\/9j[^"')\s<]*)/.exec(buffer)?.[1] || '', 'base64')));
+  }
+  assertUntouched(svg(`<image href="data:img/jpeg;base64,${smallJpeg.toString('base64')}"/>`));
+});
+
+await check('EXIF over two segments, the position in the second', async () => {
+  const padding = Buffer.alloc(65000, 0x41);
+  const block = tiff(false, [[[0x0112, 3, 1, u16(6)], [0x010e, 2, padding.length, padding], [0x8825, 4, 1, { offset: 70000 }]]]);
+  const gps = tiff(false, [gpsEntries(false)]);
+  // The GPS table and its values, moved to 70000: every offset in it goes up as far.
+  const moved = Buffer.from(gps);
+  for (let entry = 0; entry < 5; entry++) {
+    const at = 8 + 2 + entry * 12;
+    if (moved.readUInt16BE(at + 2) === 5) moved.writeUInt32BE(moved.readUInt32BE(at + 8) + 70000 - 8, at + 8);
+  }
+  const whole = Buffer.concat([block, Buffer.alloc(70000 - block.length), moved.subarray(8)]);
+  const sample = withSegments(jpeg, exifSegment(whole.subarray(0, 65000)), exifSegment(whole.subarray(65000)));
+  const cleaned = await assertCleaned(sample, [LATITUDE(false), LONGITUDE(false)]);
+  assert.equal((await sharp(cleaned).metadata()).orientation, 6);
+});
+
+await check('GIF: place names in IPTC, as ImageMagick stores them', async () => {
+  const gif = await picture().gif().toBuffer();
+  const iptc = Buffer.concat([iptcValue(90, 'Inventedville'), iptcValue(110, 'Example Credit')]);
+  const resource = Buffer.concat([text('8BIM\x04\x04\0\0'), u32(iptc.length), iptc, Buffer.alloc(iptc.length % 2)]);
+  const at = 13 + (gif[10] & 0x80 ? 3 * 2 ** ((gif[10] & 7) + 1) : 0);
+  for (const [application, data, cut] of [
+    ['MGK8BIM0000', resource, 20], ['MGK8BIM0000', resource, 25], ['MGKIPTC0000', iptc, 10], ['MGKIPTC0000', iptcValue(90, 'Inventedville'), 10],
+  ]) {
+    // Cut into sub-blocks, some in the middle of the name.
+    const extension = Buffer.concat([
+      text(`\x21\xff\x0b${application}`), Buffer.from([cut]), data.subarray(0, cut), Buffer.from([data.length - cut]), data.subarray(cut), text('\0'),
+    ]);
+    const cleaned = await assertCleaned(Buffer.concat([gif.subarray(0, at), extension, gif.subarray(at)]), [text('ville')]);
+    assert.ok(!cleaned.includes('Inv'));
+    assert.equal(cleaned.includes('Example Credit'), data.includes('Example Credit'));
+  }
+  assertUntouched(await sharp(pattern, { raw: { width: 64, height: 16, channels: 3, pageHeight: 8 } }).gif().toBuffer());
+});
+
+await check('TIFF: a location is reported and the file left as it is', async () => {
+  assertUntouched(photoTiff(true), 'location-left');
+  assertUntouched(photoTiff(false), 'location-left');
+  assertUntouched(await picture().withXmp(xmpWithPlace.toString('latin1')).tiff().toBuffer(), 'location-left');
+  assertUntouched(await picture().tiff().toBuffer(), 'clean');
+  assertUntouched(Buffer.concat([text('II+\0\x08\0\0\0'), Buffer.alloc(100)]), 'unparsed'); // BigTIFF
+});
+
 // --- Files that cannot be cleaned ---------------------------------------------------------------------
 
 await check('a location that cannot be removed is reported, never guessed at', () => {
@@ -498,6 +709,15 @@ await check('20 MB of each worst case ends quickly', () => {
     'XML spaces': Buffer.concat([text('<a'), filled(' ')]),
     'WebM elements': Buffer.concat([Buffer.from('1a45dfa38018538067ff', 'hex'), filled('\xec\x80')]),
     'PNG chunks': Buffer.concat([png.subarray(0, 33), filled(pngChunk('tEXt', text('a\0b')))]),
+    'unknown boxes': Buffer.concat([ftyp, filled('\0\0\0\x18abcdxxxxxxxxxxxxxxxx')]),
+    'free boxes with something in them': Buffer.concat([ftyp, filled('\0\0\0\x18freexxxxxxxxxxxxxxxx')]),
+    'numbers in video data': Buffer.concat([ftyp, text('\0\0\0\0mdat'), filled('0.000,0.000 ')]),
+    'loci boxes': Buffer.concat([ftyp, text('\0\0\0\0mdat'), filled('\0\0\x01\0loci\0\0\0\0')]),
+    'IPTC starts': Buffer.concat([ftyp, text('\0\0\0\0mdat'), filled('\x1c\x02\x5a\x07\xd0')]),
+    'GIF comments': Buffer.concat([text('GIF89a\x01\0\x01\0\0\0\0'), filled('\x21\xfe\x01a\0')]),
+    'data: URLs': Buffer.concat([text('<svg a="'), filled(';base64,AAAA'), text('"/>')]),
+    'data: URLs in data: URLs': text(`<svg a="data:;base64,${text(`<svg a="data:;base64,${filled('/9j/;base64,', 4 * MB).toString('base64')}"/>`).toString('base64')}"/>`),
+    'quoted photo starts': Buffer.concat([ftyp, text('\0\0\0\0mdat'), filled('"/9j/')]),
     'a PNG text bomb': withChunks(png, pngChunk('zTXt', Buffer.concat([text('Raw profile type exif\0\0'), zlib.deflateSync(Buffer.alloc(200 * MB))]))),
   };
   for (const [name, sample] of Object.entries(samples)) {
@@ -510,7 +730,7 @@ await check('20 MB of each worst case ends quickly', () => {
   }
 });
 
-await check('4,000 damaged files: never an exception, never a half-cleaned file', () => {
+await check('6,000 damaged files: never an exception, never a half-cleaned file', () => {
   let state = 105;
   const random = (limit) => {
     state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
@@ -519,9 +739,13 @@ await check('4,000 damaged files: never an exception, never a half-cleaned file'
   const sources = [
     ...['apple.jpg', 'apple.png', 'apple.heic', 'udta.mp4', 'xyz.mov', 'mdta.mp4', 'tags.webm'].map(fixture),
     withSegments(jpeg, exifSegment(photoTiff(true)), segment(0xe1, Buffer.concat([XMP_HEADER, xmpWithPlace]))),
+    Buffer.concat([cleanHeic, isoBox('mpvd', fixture('udta.mp4'))]),
+    svg(`<image href="data:img/jpeg;base64,${locatedPhoto.toString('base64')}"/>`),
+    CARRIERS['a GIF comment'](iptcValue(90, 'Inventedville')),
+    photoTiff(true),
   ];
   const statuses = {};
-  for (let round = 0; round < 4000; round++) {
+  for (let round = 0; round < 6000; round++) {
     let sample = Buffer.from(sources[round % sources.length]);
     if (round % 5 === 0) sample = sample.subarray(0, random(sample.length));
     else for (let edits = 1 + random(6); edits > 0; edits--) sample[random(sample.length)] = [0, 0xff, 0x7f, random(256)][random(4)];
@@ -539,5 +763,4 @@ await check('4,000 damaged files: never an exception, never a half-cleaned file'
 });
 
 fs.rmSync(tempRoot, { recursive: true, force: true });
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+finish();
