@@ -174,6 +174,19 @@ await check('dashboard: a virtual page with a hostile file name renders it as te
   assert.deepEqual(codes, [`src/pages/${HOSTILE.replace('.md', '.astro')}`, `/${HOSTILE}`]);
 });
 
+await check('dashboard: a virtual page says why a collection cannot be edited, escaped, and links only the others', () => {
+  const fnSrc = dashboardSrc.match(/function renderVirtualPagePanel\(page\) \{[\s\S]*?\n\}/)?.[0];
+  document.body.innerHTML = '<div id="editorForm"></div>';
+  const collections = [{ name: 'team', entries: [], uneditable: HOSTILE }, { name: 'posts', entries: ['a'] }];
+  const render = new Function('document', 'allCollections', 'navigateToCollection', 'collectionLabel',
+    `${escapeSrc}\n${fnSrc}\nreturn renderVirtualPagePanel;`)(document, collections, () => {}, (name) => name);
+  render({ path: 'src/pages/x.astro', url: '/x', collections: ['team', 'posts'] });
+  const form = document.getElementById('editorForm');
+  assertNoInjectedImg(form, 'virtual page panel');
+  assert.ok(form.textContent.includes(`team: ${HOSTILE}`), form.textContent);
+  assert.deepEqual([...form.querySelectorAll('.collection-link')].map((link) => link.dataset.collection), ['posts']);
+});
+
 await check('dashboard: the markdown body textarea holds the file body byte for byte', async () => {
   // The real renderEditor, run with the loaders it calls stubbed: what the
   // editor shows (textarea.value) is what the next save writes back.

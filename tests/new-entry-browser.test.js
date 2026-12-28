@@ -11,6 +11,8 @@
  *     item modal with the mouse;
  *   - a warning reads "Order needs a number.", with zod's words folded away
  *     until "Technical details" is clicked (#60).
+ *   - a collection whose file cannot be edited here (YAML, #85) says so in the
+ *     picker and the reference picker, and offers no "+ New".
  * "Can be clicked" means elementFromPoint at the control's centre lands on it.
  *
  * Runs createServer() in this process (no git, no Astro preview).
@@ -43,7 +45,7 @@ function writeProjectFile(relativePath, content) {
 }
 fs.symlinkSync(path.join(repoRoot, 'node_modules'), filePath('node_modules'), 'dir');
 writeProjectFile('package.json', JSON.stringify({ type: 'module' }));
-writeProjectFile('src/content.config.ts', `import { defineCollection, z } from 'astro:content';
+writeProjectFile('src/content.config.ts', `import { defineCollection, reference, z } from 'astro:content';
 import { file, glob } from 'astro/loaders';
 const list = (name, schema) => defineCollection({ loader: file('src/data/' + name + '.json'), schema: z.object(schema) });
 const blocks = z.array(z.discriminatedUnion('type', [
@@ -53,18 +55,21 @@ const blocks = z.array(z.discriminatedUnion('type', [
 export const collections = {
   settings: list('settings', { id: z.literal('site-settings'), title: z.string() }),
   banner: list('banner', { id: z.literal('site-banner'), title: z.string() }),
+  yamlTeam: defineCollection({ loader: file('src/data/team.yaml'), schema: z.object({ name: z.string() }) }),
   pages: defineCollection({ loader: glob({ pattern: '**/*.json', base: './src/content/pages' }), schema: z.object({
     title: z.string(),
     order: z.number(),
     align: z.enum(['left', 'right']).optional(),
     theme: z.enum(['light', 'dark']),
     tone: z.enum(['calm', 'loud']).default('loud'),
+    lead: reference('yamlTeam').optional(),
     cards: z.array(z.object({ name: z.string(), blocks })),
   }) }),
 };
 `);
 writeProjectFile('src/data/settings.json', `${JSON.stringify([{ id: 'site-settings', title: 'Site' }], null, 2)}\n`);
 writeProjectFile('src/data/banner.json', '[]\n');
+writeProjectFile('src/data/team.yaml', '- id: ada\n  name: Ada\n');
 const HOME = {
   title: 'Home',
   order: 1,
@@ -254,6 +259,27 @@ try {
       ...HOME,
       cards: [{ name: 'First', blocks: [{ type: 'note', heading: 'two', note: 'kept' }, { type: 'quote', quote: 'one, edited' }, { type: 'note', heading: 'added' }] }],
     });
+  });
+
+  await check('a collection in a YAML file says why it has no entries, and offers no "+ New"', async () => {
+    await openEntry('pages', 'home');
+    const REASON = /stored in a YAML file, which cannot be edited here/;
+    const names = await (await pickerRows()).allTextContents();
+    assert.deepEqual(names.filter((name) => /team/i.test(name)), [], 'nothing to choose or add');
+    assert.ok(names.some((name) => /new page/i.test(name)), 'control');
+    const note = page.locator('.entry-picker-note');
+    assert.match(await note.textContent(), REASON);
+    assert.ok(await canClick(note), 'the sentence is in view');
+    await screenshot('uneditable');
+    await page.fill('.entry-picker-search', 'yaml team');
+    assert.equal(await note.isVisible(), true, 'found by the collection name');
+    assert.equal(await page.locator('.entry-picker-empty').isVisible(), false);
+    await page.fill('.entry-picker-search', 'home');
+    assert.equal(await note.count(), 0);
+    assert.equal(await page.locator('.entry-picker-row').count(), 1, 'control: the search still finds an entry');
+    await page.keyboard.press('Escape');
+    await page.locator('#editorForm [data-collection="yamlTeam"] button').first().click();
+    await page.getByText(REASON).last().waitFor();
   });
 
   await check('no script error in the dashboard', () => assert.deepEqual(pageErrors, []));

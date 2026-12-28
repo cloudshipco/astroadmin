@@ -192,10 +192,19 @@ function populatePageSelector(collections, i18nInfo = null, staticPages = []) {
     const optgroup = document.createElement('optgroup');
     optgroup.label = collectionLabel(collection.name);
 
-    // Add "+ New" option at top of each collection, unless it holds one entry
-    // only and has it (#106).
+    // A collection that cannot be edited here says why, in place of entries.
+    if (collection.uneditable) {
+      const note = document.createElement('option');
+      note.value = '';
+      note.disabled = true;
+      note.dataset.note = '';
+      note.textContent = collection.uneditable;
+      optgroup.appendChild(note);
+    }
+
+    // Add "+ New" option at top of each collection
     const { singleton } = collection;
-    if (!singleton || singleton.canCreate) {
+    if (canAddEntry(collection)) {
       const newOption = document.createElement('option');
       newOption.value = `new:${collection.name}`;
       // One entry is not one of several: "Site settings", not "Site setting".
@@ -451,6 +460,14 @@ initEntryPicker(document.getElementById('pageSelector'));
 // ============================================
 
 let pendingNewCollection = null;
+
+/**
+ * Whether an entry can be added to a collection here: not where its file
+ * cannot be edited (#85), nor where it holds one entry only and has it (#106).
+ */
+function canAddEntry(collection) {
+  return !collection.uneditable && (!collection.singleton || collection.singleton.canCreate);
+}
 
 /**
  * Start a new entry of a collection: ask for its name, or, where the schema
@@ -854,6 +871,9 @@ function renderVirtualPagePanel(page) {
     const collectionLinks = page.collections.map(collectionName => {
       const collection = allCollections.find(c => c.name === collectionName);
       const label = collectionLabel(collectionName);
+      if (collection?.uneditable) {
+        return `<p class="virtual-page-no-collections">${escapeHtml(label)}: ${escapeHtml(collection.uneditable)}</p>`;
+      }
       const entryCount = collection?.entries?.length || 0;
 
       return `
@@ -913,7 +933,7 @@ function renderVirtualPagePanel(page) {
  */
 function navigateToCollection(collectionName) {
   const collection = allCollections.find(c => c.name === collectionName);
-  if (!collection) return;
+  if (!collection || collection.uneditable) return;
 
   isVirtualPage = false;
 

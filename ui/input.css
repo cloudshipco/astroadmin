@@ -169,6 +169,10 @@
   .entry-picker-group {
     @apply px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400;
   }
+  /* Why a collection has no entries to choose */
+  .entry-picker-note {
+    @apply px-4 py-2 text-sm text-gray-600;
+  }
   .entry-picker-row {
     @apply flex items-center gap-2 w-full text-left px-4 py-2 text-sm text-gray-800 cursor-pointer;
   }
