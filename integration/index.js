@@ -50,6 +50,20 @@ export function isAstroAdminPreview(siteRoot, env = process.env) {
 }
 
 /**
+ * The host the editor's browser asks the preview for, from the admin's own
+ * merged configuration (`preview.url`, else PREVIEW_URL), so it is the URL the
+ * admin puts in its iframe. Imported only in the preview AstroAdmin runs:
+ * server/config.js reads the project root from the environment.
+ *
+ * @returns {Promise<string|undefined>} undefined when the URL is not a URL
+ */
+async function previewHost() {
+  const { getConfig } = await import('../server/config.js');
+  const { preview } = await getConfig();
+  return URL.canParse(preview.url) ? new URL(preview.url).hostname : undefined;
+}
+
+/**
  * Script injected into pages during dev mode to handle AstroAdmin postMessages.
  * Enables clicking a block in the admin panel to scroll to it in the preview.
  * Works automatically without requiring site modifications.
@@ -225,7 +239,7 @@ export default function astroadminIntegration(options = {}) {
   return {
     name: 'astroadmin',
     hooks: {
-      'astro:config:setup': ({ config, updateConfig, injectRoute, injectScript, command, logger }) => {
+      'astro:config:setup': async ({ config, updateConfig, injectRoute, injectScript, command, logger }) => {
         if (command === 'build' && enabled) {
           updateConfig({ vite: { plugins: [libraryImagesPlugin(() => resolved)] } });
         }
@@ -248,6 +262,20 @@ export default function astroadminIntegration(options = {}) {
         // the toolbar in the preview says so with `astroadmin({ devToolbar: true })`.
         if (!devToolbar && config.devToolbar?.enabled !== false && isAstroAdminPreview(config.root)) {
           updateConfig({ devToolbar: { enabled: false } });
+        }
+
+        // Behind a proxy the preview is asked for by its public host, which
+        // Vite refuses unless it is listed (#27). Add exactly that host to
+        // the site's own list (Vite's merge appends). A site that set `true`
+        // allows every host already.
+        const allowsEveryHost = config.vite?.server?.allowedHosts === true || config.server?.allowedHosts === true;
+        if (!allowsEveryHost && isAstroAdminPreview(config.root)) {
+          try {
+            const host = await previewHost();
+            if (host !== undefined) updateConfig({ vite: { server: { allowedHosts: [host] } } });
+          } catch (error) {
+            logger.warn(`The preview host was not added to vite.server.allowedHosts: ${error.message}`);
+          }
         }
 
         // Inject block focus script into all pages

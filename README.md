@@ -157,7 +157,9 @@ export default defineConfig({
 In the preview AstroAdmin runs (`astroadmin dev`, or the hosted preview, both
 of which set `ASTROADMIN_PROJECT_ROOT` to the site) it also hides Astro's dev
 toolbar. Your own `astro dev` keeps it, and `astroadmin({ devToolbar: true })`
-keeps it in the preview too.
+keeps it in the preview too. There it also lets Vite serve the host of
+`preview.url`, for a preview behind a proxy. In a build it keeps the originals
+of your uploads out of `/_astro/` ([optimised images](./docs/optimised-images.md)).
 
 A collection such as `team` has no URL of its own. If a block lists its
 entries (a `team` block with `teamIds: z.array(z.string())`, or

@@ -36,6 +36,14 @@ that URL's port. A URL on another host, or one with no port, starts Astro on
 4321 with a warning; for those, start Astro yourself and pass `--no-astro`.
 A path on the URL is treated as the site's `base`.
 
+When the preview is served through a proxy, Vite refuses the public host name
+unless it is allowed. In the preview AstroAdmin runs, the `astroadmin()`
+integration adds that one host, taken from `preview.url`, to the site's own
+`vite.server.allowedHosts`. If you start Astro yourself, start it with
+`ASTROADMIN_PROJECT_ROOT` set to the site's directory, and `PREVIEW_URL` too
+if that is where the URL is set; without the first it counts as an ordinary
+`astro dev` and nothing is added.
+
 Each entry is previewed at a page of the site:
 
 - a `pages` entry at `/<slug>`, and `pages/home` at `/`;
