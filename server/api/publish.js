@@ -443,7 +443,9 @@ async function rebaseOntoUpstream(git, upstream, headBeforeCommit) {
 async function pushesElsewhere(git) {
   const upstream = await findUpstream(git);
   if (!upstream) return false;
-  const named = (await git.raw(['config', '--get', `remote.${upstream.remote}.url`]).catch(() => '')).trim() !== '';
+  // No catch on these reads: a key that is not set resolves as '' (git exits
+  // 1 and prints nothing), so a rejection is a config git could not read.
+  const named = (await git.raw(['config', '--get', `remote.${upstream.remote}.url`])).trim() !== '';
   let fetchUrl;
   let pushUrls;
   if (named) {
@@ -452,7 +454,7 @@ async function pushesElsewhere(git) {
   } else {
     // branch.<b>.remote is a URL: only pushInsteadOf can send it elsewhere.
     fetchUrl = (await git.raw(['ls-remote', '--get-url', upstream.remote])).trim();
-    const prefixes = (await git.raw(['config', '--get-regexp', '^url\\..*\\.pushinsteadof$']).catch(() => ''))
+    const prefixes = (await git.raw(['config', '--get-regexp', '^url\\..*\\.pushinsteadof$']))
       .split('\n').filter(Boolean).map((line) => line.slice(line.indexOf(' ') + 1));
     pushUrls = prefixes.some((prefix) => upstream.remote.startsWith(prefix)) ? ['(rewritten by pushInsteadOf)'] : [fetchUrl];
   }
@@ -462,9 +464,13 @@ async function pushesElsewhere(git) {
   return true;
 }
 
-/** HEAD's commit, or '' on an unborn branch. */
+/**
+ * HEAD's commit, or '' on an unborn branch (`--quiet`: exit 1, nothing
+ * printed, which simple-git resolves). Any other failure throws: read as
+ * "unborn", it would skip the filter view and forget the rebase's base.
+ */
 async function headCommit(git) {
-  return (await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(() => '')).trim();
+  return (await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).trim();
 }
 
 /** Files whose staged version differs from both HEAD and the working tree. */
@@ -619,20 +625,18 @@ export async function rebaseInWorktree(git, localHead, upstreamHead, base = null
 /**
  * The current branch's upstream, or null when HEAD is detached or the branch
  * tracks nothing. Reads the full ref name: `--short` can return "heads/main"
- * when a tag is also called "main", which names the wrong config keys.
+ * when a tag is also called "main", which names the wrong config keys. All
+ * three reads print nothing when there is no answer; one that fails throws,
+ * rather than pass for "nowhere to push".
  * @returns {Promise<{remote: string, ref: string}|null>}
  */
 async function findUpstream(git) {
-  try {
-    const headRef = (await git.raw(['symbolic-ref', '--quiet', 'HEAD'])).trim();
-    if (!headRef.startsWith('refs/heads/')) return null;
-    const branch = headRef.slice('refs/heads/'.length);
-    const remote = (await git.raw(['config', '--get', `branch.${branch}.remote`])).trim();
-    const ref = (await git.raw(['config', '--get', `branch.${branch}.merge`])).trim();
-    return remote && ref ? { remote, ref } : null;
-  } catch {
-    return null;
-  }
+  const headRef = (await git.raw(['symbolic-ref', '--quiet', 'HEAD'])).trim();
+  if (!headRef.startsWith('refs/heads/')) return null;
+  const branch = headRef.slice('refs/heads/'.length);
+  const remote = (await git.raw(['config', '--get', `branch.${branch}.remote`])).trim();
+  const ref = (await git.raw(['config', '--get', `branch.${branch}.merge`])).trim();
+  return remote && ref ? { remote, ref } : null;
 }
 
 /**
