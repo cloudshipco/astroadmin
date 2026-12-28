@@ -404,9 +404,9 @@ try {
     // nullable numbers holding null, `meta.score` too), see the file() JSON
     // matrix below.
     lossyKeys: [
-      'summary', 'label', 'flag', 'featured' /* absent */, 'kind', 'stamp', 'image', 'heroVideo', 'cover',
+      'summary', 'label', 'featured' /* absent */, 'stamp', 'image', 'heroVideo', 'cover',
       'accentColor', 'author', 'reviewer', 'coauthors', 'teamIds', 'photos', 'seo', 'sponsors',
-      'points', 'blocks', 'when',
+      'blocks', 'when',
     ],
   });
 
@@ -449,8 +449,10 @@ try {
     // DELIBERATE (review round 2): `count` (a required z.number().nullable()
     // holding null) is no longer lossy unbound. An empty nullable number box
     // nobody cleared now saves null where the key is required (it saved '',
-    // which no number accepts), so the DOM reproduces this null by itself.
-    lossyKeys: ['flag', 'at', 'author', 'reviewer', 'seo', 'points'],
+    // which no number accepts), so the DOM reproduces this null by itself. So
+    // does a nullable boolean or enum since #99 (`flag`, `kind`) and a null in
+    // a list since #66 (`points`), here and in the matrices above and below.
+    lossyKeys: ['at', 'author', 'reviewer', 'seo'],
   });
 
   const { entry: legacy, schema: legacySchema } = await titleOnlyMatrix({
@@ -461,7 +463,7 @@ try {
     originalText: LEGACY_TEXT,
     titleLine: 1,
     // DELIBERATE (review round 2): `count` dropped, as for file() JSON.
-    lossyKeys: ['flag', 'label', 'seo', 'items', 'points'],
+    lossyKeys: ['label', 'seo', 'items'],
   });
 
   // --- Edited controls ---------------------------------------------------------

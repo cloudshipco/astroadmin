@@ -295,11 +295,14 @@ function isNumericType(type) {
 }
 
 /**
- * Whether a field is a nullable number (`type: ['number', 'null']`, or the
- * anyOf shape): its empty box means null, or nothing, but never ''.
+ * Whether an empty control of this field means null, or nothing, but never '':
+ * a nullable number (`type: ['number', 'null']`, or the anyOf shape), boolean
+ * or string enum, none of which accepts ''.
  */
-function isNullableNumber(schema) {
-  return Boolean(schema) && isNullableSchema(schema) && isNumericType(unwrapNullable(schema).type);
+function isNullableWithoutBlank(schema) {
+  if (!schema || !isNullableSchema(schema)) return false;
+  const inner = unwrapNullable(schema);
+  return isNumericType(inner.type) || inner.type === 'boolean' || (Array.isArray(inner.enum) && !inner.enum.includes(''));
 }
 
 /**
@@ -517,7 +520,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        ${literalSelect(fullPath, choices, value, `id="${id}" class="form-input"`)}
+        ${literalSelect(fullPath, choices, value === undefined ? schema.default : value, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -545,15 +548,24 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     `;
   }
 
-  // Handle enum/select
+  // Handle enum/select. As in literalSelect: with no value the schema's
+  // default is shown, else "Choose..." (an empty option, read as absent), and a
+  // stored value that is not a choice is its own option. Showing the first
+  // choice instead saved a value nobody chose (#99). An enum with '' among
+  // its choices needs no "Choose...": that blank choice is what it starts on.
   if (schema.enum) {
+    const shown = displayText(value === undefined ? schema.default : value);
+    const options = schema.enum.map((choice) => ({ value: choice, label: formatLabel(choice) }));
+    if (shown !== '' && !schema.enum.includes(shown)) options.unshift({ value: shown, label: shown });
+    const unchosen = !nullable && shown === '' && !schema.enum.includes('');
+    if (nullable) options.unshift({ value: '', label: 'Not set' });
+    else if (unchosen) options.unshift({ value: '', label: 'Choose...' });
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes}>
-          ${nullable ? `<option value="" ${value === null || value === undefined ? 'selected' : ''}>Not set</option>` : ''}
-          ${schema.enum.map(opt => `
-            <option value="${escapeHtml(opt)}" ${value === opt ? 'selected' : ''}>${escapeHtml(formatLabel(opt))}</option>
+        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes} ${unchosen ? 'data-choose' : ''}>
+          ${options.map((option) => `
+            <option value="${escapeHtml(option.value)}" ${shown === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>
           `).join('')}
         </select>
       </div>
@@ -783,6 +795,12 @@ function literalChoices(schema) {
   return choices;
 }
 
+/** Whether a field is a select over fixed choices: a string enum or a union of literals. */
+function hasFixedChoices(schema) {
+  const inner = unwrapNullable(schema);
+  return literalChoices(inner) !== null || (Array.isArray(inner.enum) && !inner.enum.includes(''));
+}
+
 /** Whether two JSON values are the same value. */
 function sameJsonValue(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -795,8 +813,8 @@ function sameJsonValue(a, b) {
  * first. A stored value that is not a choice is shown as its own option, so
  * the select shows what is stored rather than the first choice. With no
  * value (a new entry, block or item), "Choose..." is selected, an empty
- * option read as nothing chosen: the first literal would be a value nobody
- * chose.
+ * option read as nothing chosen (`data-choose`, as on a string enum's
+ * select): the first literal would be a value nobody chose.
  * @param {string} fullPath - the control's name
  * @param {Array<*>} choices - see literalChoices
  * @param {*} value - the stored value
@@ -810,14 +828,15 @@ function literalSelect(fullPath, choices, value, attributes) {
     return String(choice);
   };
   const known = ordered.some((choice) => sameJsonValue(choice, value));
+  const unchosen = !known && (value === undefined || value === null);
   let stored = '';
-  if (value !== undefined && value !== null && !known) {
-    stored = `<option value="${jsonAttr(value)}" selected>${escapeHtml(displayText(value))}</option>`;
-  } else if (!known) {
+  if (unchosen) {
     stored = '<option value="" selected>Choose...</option>';
+  } else if (!known) {
+    stored = `<option value="${jsonAttr(value)}" selected>${escapeHtml(displayText(value))}</option>`;
   }
   return `
-        <select name="${fullPath}" ${attributes} data-value-type="json">
+        <select name="${fullPath}" ${attributes} data-value-type="json" ${unchosen ? 'data-choose' : ''}>
           ${stored}${ordered.map((choice) => `
           <option value="${jsonAttr(choice)}" ${known && sameJsonValue(choice, value) ? 'selected' : ''}>${escapeHtml(label(choice))}</option>`).join('')}
         </select>`;
@@ -1952,10 +1971,13 @@ function readFields(container) {
     // string instead would turn a title of "2024" into the number 2024, and a
     // reference id of "123" into an integer.
     let fieldValue = value;
-    if (input?.type === 'number' && value === '' && input.dataset?.nullable === undefined && !key.endsWith(']')) {
+    const emptyMeansAbsent = input?.type === 'number' || input?.dataset?.choose !== undefined;
+    if (emptyMeansAbsent && value === '' && input.dataset?.nullable === undefined && !key.endsWith(']')) {
       // An empty number box has no number to save, and "" fails every
-      // z.number(): the key is left out (#61), inside a block too (its parent
-      // object is still made, so an object holding only it stays). A nullable
+      // z.number(); a select on "Choose..." (a string enum, #99, or
+      // literalSelect) has nothing chosen. The key is left out (#61), inside a
+      // block too (its parent object is still made, so an object holding only
+      // it stays). A nullable
       // one is cleared to null below; an untouched one gets its stored value
       // back (applyOriginalValues). An item of a list keeps its place.
       setNestedValue(data, key, value);
@@ -1965,16 +1987,7 @@ function readFields(container) {
     if (input?.type === 'number') fieldValue = toNumber(value);
     else if (input?.type === 'date' || input?.type === 'datetime-local') fieldValue = dateControlValue(input, value);
     else if (input?.dataset?.valueType === 'boolean' && (value === 'true' || value === 'false')) fieldValue = value === 'true';
-    else if (input?.dataset?.valueType === 'json') {
-      // "Choose..." (see literalSelect): nothing chosen, left out as an empty
-      // number box is. An item of a list keeps its place.
-      if (value === '' && !key.endsWith(']')) {
-        setNestedValue(data, key, value);
-        deleteNestedValue(data, key);
-        continue;
-      }
-      fieldValue = parseJsonChoice(value);
-    }
+    else if (input?.dataset?.valueType === 'json') fieldValue = parseJsonChoice(value);
     setNestedValue(data, key, nullableControlValue(binding, input, fieldValue));
   }
 
@@ -2047,6 +2060,9 @@ function controlEdited(control) {
 function nullableControlValue(binding, control, value) {
   if (!control || control.dataset?.nullable === undefined || value !== '') return value;
   const bound = binding?.controls.get(control);
+  // An empty row added to a list has no key to leave out and is null, never
+  // '', which a nullable number or boolean refuses (#66).
+  if (!bound && control.name.endsWith(']')) return null;
   // With no baseline, a widget's clear button is the record: a hidden input's
   // defaultValue follows its value, and a value chosen then cleared is back
   // where it started (see setWidgetValue).
@@ -2405,9 +2421,9 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
       if (schemaKnown && !isRequired) delete obj[key];
       continue;
     }
-    if (value === '' && schemaKnown && isNullableNumber(props[key])) {
-      // An empty nullable number box nobody cleared (a new block, card or
-      // entry; a cleared one is already null): '' fails every number, so it
+    if (value === '' && schemaKnown && isNullableWithoutBlank(props[key])) {
+      // An empty nullable number, boolean or enum nobody cleared (a new block,
+      // card or entry; a cleared one is already null): none accepts '', so it
       // is null where the key is required and left out where it is optional,
       // inside a block too.
       if (isRequired) obj[key] = null;
@@ -3087,9 +3103,9 @@ export function createEmptyArrayItem(schema) {
   for (const [key, propSchema] of Object.entries(props)) {
     if (propSchema.default !== undefined) {
       item[key] = propSchema.default;
-    } else if (literalChoices(unwrapNullable(propSchema)) !== null) {
-      // A union of literals starts on "Choose..." (literalSelect): '' or 0
-      // would show as a stored value nobody chose, and be saved.
+    } else if (hasFixedChoices(propSchema)) {
+      // A union of literals or an enum starts on "Choose...": '' or 0 would
+      // show as a stored value nobody chose, and be saved.
     } else if (propSchema.type === 'object' && required.has(key)) {
       item[key] = createEmptyArrayItem(propSchema);
     } else if (propSchema.type === 'string') {
@@ -3222,8 +3238,8 @@ export function createEmptyBlock(blockType, blockSchema) {
 
       if (schema.default !== undefined) {
         block[key] = schema.default;
-      } else if (literalChoices(unwrapNullable(schema)) !== null) {
-        // A union of literals starts on "Choose..." (see createEmptyArrayItem).
+      } else if (hasFixedChoices(schema)) {
+        // Starts on "Choose..." (see createEmptyArrayItem).
       } else if (schema.type === 'array') {
         block[key] = [];
       } else if (schema.type === 'object') {

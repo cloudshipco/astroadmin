@@ -19,7 +19,14 @@
  *     anyOf of consts used to be seeded '', zod 3's number enum 0, which the
  *     select showed as chosen and the save wrote), and "Choose..." is read
  *     as nothing chosen: absent, for a required key too, never "";
- *   - a string enum is still the plain select (control).
+ *   - a string enum is still the plain select (control), and follows the same
+ *     rule (#99): with no value it starts on "Choose...", read as absent, in a
+ *     new entry, block and card, optional or required; a default is shown and
+ *     saved; a stored value that is not a choice is its own option and is
+ *     kept; an enum with '' among its choices starts on that blank choice;
+ *     a nullable one starts on "Not set" (null where the key is required);
+ *   - a row added to a list of nullable numbers, booleans or strings and left
+ *     empty is null, never "" (#66).
  *
  *   bun tests/literal-fields.test.js
  */
@@ -322,6 +329,96 @@ await check('an empty-string literal is a choice of its own (""), distinct from 
   assert.deepStrictEqual(fg.extractFormData(form, schema), { title: 'X' });
   type(form, 'e', '""');
   assert.deepStrictEqual(fg.extractFormData(form, schema), { title: 'X', e: '' }, 'the "" literal is saved when chosen');
+});
+
+// --- String enums start on "Choose..." too (#99) ----------------------------
+
+const enumZod = z.object({
+  title: z.string(),
+  opt: z.enum(['a', 'b']).optional(),
+  req: z.enum(['a', 'b']),
+  dflt: z.enum(['a', 'b']).default('b'),
+  literalDefault: z.union([z.literal(1), z.literal(2)]).default(2),
+  blank: z.enum(['', 'a']).optional(),
+  nul: z.enum(['a', 'b']).nullable(),
+  nulOpt: z.enum(['a', 'b']).nullable().optional(),
+  flag: z.boolean().nullable(),
+});
+const enumSchema = toSchema(enumZod);
+
+await check('a new entry: a string enum nobody chose is absent, a default is shown and saved', () => {
+  const form = render(enumSchema, {}, { bind: false });
+  type(form, 'title', 'X');
+  assert.deepStrictEqual(fg.extractFormData(form, enumSchema), { title: 'X', dflt: 'b', literalDefault: 2, nul: null, flag: null });
+  assert.equal(form.querySelector('select[name="req"] option').textContent, 'Choose...');
+  type(form, 'opt', 'b');
+  type(form, 'req', 'a');
+  const chosen = fg.extractFormData(form, enumSchema);
+  assert.deepStrictEqual([chosen.opt, chosen.req], ['b', 'a'], 'positive control: choices are saved');
+  assert.ok(enumZod.safeParse(chosen).success, JSON.stringify(chosen));
+  type(form, 'opt', '');
+  assert.ok(!('opt' in fg.extractFormData(form, enumSchema)), 'back on Choose...: absent');
+});
+
+await check('a new block and a new card: a string enum nobody chose is absent', async () => {
+  const blockZod = z.object({ type: z.literal('e'), label: z.string(), opt: z.enum(['a', 'b']).optional(), req: z.enum(['a', 'b']), dflt: z.enum(['a', 'b']).default('b') });
+  const block = toSchema(blockZod);
+  const page = {
+    type: 'object',
+    properties: { blocks: { type: 'array', blockTypes: { e: block }, items: { anyOf: [block] } }, cards: { type: 'array', items: toSchema(blockZod.omit({ type: true })) } },
+    required: ['blocks', 'cards'],
+  };
+  const form = render(page, { blocks: [], cards: [] });
+  addBlock(form, 'e');
+  type(form, 'blocks[0].label', 'x');
+  form.querySelector('[data-add-array-card]').click();
+  const overlay = await waitFor('.array-item-edit-overlay');
+  fixSelected(overlay);
+  type(overlay, 'label', 'y');
+  overlay.querySelector('[data-save]').click();
+  assert.deepStrictEqual(fg.extractFormData(form, page), { blocks: [{ type: 'e', label: 'x', dflt: 'b' }], cards: [{ label: 'y', dflt: 'b' }] });
+});
+
+await check('a stored string enum: absent stays absent, a value that is not a choice is shown and kept', () => {
+  for (const stored of [
+    { title: 'T', req: 'old' },
+    { title: 'T', opt: '', req: 7, blank: '' },
+    { title: 'T', opt: null, req: 'b', nul: null, nulOpt: 'gone' },
+  ]) {
+    const form = render(enumSchema, stored);
+    type(form, 'title', 'T2');
+    assert.equal(JSON.stringify(fg.extractFormData(form, enumSchema)), JSON.stringify({ ...stored, title: 'T2' }));
+  }
+  const form = render(enumSchema, { title: 'T', req: 'old' });
+  const select = form.querySelector('select[name="req"]');
+  assert.deepEqual(optionValues(select), ['old', 'a', 'b']);
+  assert.equal(select.value, 'old', 'the stored value is what is shown');
+  type(form, 'req', 'a');
+  assert.equal(fg.extractFormData(form, enumSchema).req, 'a', 'the first choice can be chosen over it');
+});
+
+// --- Empty rows in a list of nullables (#66) --------------------------------
+
+await check('a row added to a nullable list and left empty is null', () => {
+  const listZod = z.object({ numbers: z.array(z.number().nullable()), flags: z.array(z.boolean().nullable()), words: z.array(z.string().min(1).nullable()), plain: z.array(z.string()) });
+  const schema = toSchema(listZod);
+  for (const bind of [true, false]) {
+    const form = render(schema, { numbers: [], flags: [], words: [], plain: [] }, { bind });
+    for (const button of form.querySelectorAll('.add-array-item')) button.click();
+    fixSelected(form);
+    const saved = fg.extractFormData(form, schema);
+    assert.deepStrictEqual(saved, { numbers: [null], flags: [null], words: [null], plain: [''] });
+    assert.ok(listZod.safeParse(saved).success);
+    type(form, 'numbers[0]', '4');
+    assert.deepStrictEqual(fg.extractFormData(form, schema).numbers, [4], 'positive control: a typed number is saved');
+  }
+});
+
+await check('a stored "" in a nullable list is kept while its row is untouched', () => {
+  const schema = toSchema(z.object({ title: z.string(), words: z.array(z.string().nullable()) }));
+  const form = render(schema, { title: 'T', words: ['', null, 'x'] });
+  form.querySelector('.add-array-item').click();
+  assert.deepStrictEqual(fg.extractFormData(form, schema).words, ['', null, 'x', null]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

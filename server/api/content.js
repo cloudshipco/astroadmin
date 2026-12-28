@@ -229,13 +229,15 @@ router.post('/:collection/:slug', async (req, res) => {
       });
     }
 
+    const dataToStore = await dataToWrite(collection, data, req.body.blankOptionals);
+
     // A single-entry collection takes no second entry (#106).
     const refusal = await createRefusal(collection, slug);
     if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
 
     // Write content
     const result = await writeContent(collection, slug, {
-      data: await dataToWrite(collection, data, req.body.blankOptionals),
+      data: dataToStore,
       ...bodyToWrite(req.body),
       type: type || 'content',
       saveOrder: parseSaveOrder(req.body.saveOrder),
