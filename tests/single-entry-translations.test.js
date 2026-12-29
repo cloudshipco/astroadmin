@@ -109,6 +109,12 @@ try {
     assert.deepEqual(files(), ['home.de.md']);
   });
 
+  await check('two last translations deleted at once: one stays', async () => {
+    only('home.fr.md', 'home.de.md');
+    assert.deepEqual((await Promise.all([remove('home', 'fr'), remove('home', 'de')])).sort(), [200, 409]);
+    assert.equal(files().length, 1);
+  });
+
   await check('of two entries either can go, and then not the other', async () => {
     only('home.en.md', 'copy.en.md', 'copy.fr.md');
     assert.equal(await remove('home', 'en'), 200);

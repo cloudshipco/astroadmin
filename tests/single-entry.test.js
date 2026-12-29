@@ -4,11 +4,16 @@
  *
  * Pins:
  *   - what the collections API says of each collection (`singleton`): a file()
- *     collection whose `id` is a literal (a number too), one keyed by a
- *     literal `slug`, and any collection `singletons` in astroadmin.config.js
+ *     collection whose `id` is a required literal (a number too), one keyed by
+ *     a literal `slug` that no entry can hold an `id` beside (.strict()), and
+ *     any collection `singletons` in astroadmin.config.js
  *     names. Controls: an ordinary file() collection, a glob() one whose
  *     schema has a literal id (its entries are keyed by file), and a literal
- *     id an entry may leave out for its slug are not single-entry;
+ *     id an entry may leave out for its slug are not single-entry, nor is one
+ *     whose entries may carry an `id` beside a shared literal slug, or whose
+ *     literal id is optional or read through a z.preprocess(), in both zods;
+ *   - the check and the write are one step: of two deletes at once the last
+ *     entry stays, and of two creates only one is made;
  *   - the server refuses a second entry and the deletion of the one there
  *     (409, a fixed sentence) and the file is byte-identical; editing the
  *     entry works, and an ordinary collection still takes both;
@@ -51,15 +56,25 @@ const readJsonFile = (relativePath) => JSON.parse(fs.readFileSync(filePath(relat
 
 fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(projectRoot, 'node_modules'), 'dir');
 writeProjectFile('package.json', JSON.stringify({ type: 'module' }));
-writeProjectFile('astroadmin.config.js', "export default { singletons: ['banner', 'emptyBanner', 'bannner'] };\n");
+writeProjectFile('astroadmin.config.js', "export default { singletons: ['banner', 'emptyBanner', 'raceList', 'raceFolder', 'bannner'] };\n");
 writeProjectFile('src/content.config.ts', `import { defineCollection, z } from 'astro:content';
 import { file, glob } from 'astro/loaders';
-const list = (name, schema) => defineCollection({ loader: file('src/data/' + name + '.json'), schema: z.object(schema) });
+import { z as z3 } from 'zod/v3';
+const from = (name, schema) => defineCollection({ loader: file('src/data/' + name + '.json'), schema });
+const list = (name, schema) => from(name, z.object(schema));
 const folder = (name, schema) => defineCollection({ loader: glob({ pattern: '**/*.json', base: './src/content/' + name }), schema: z.object(schema) });
 const title = z.string();
 export const collections = {
   siteSettings: list('siteSettings', { id: z.literal('site-settings'), title }),
-  bySlug: list('bySlug', { slug: z.literal('only'), title }),
+  bySlug: from('bySlug', z.object({ slug: z.literal('only'), title }).strict()),
+  sharedSlug: list('sharedSlug', { slug: z.literal('shared'), title }),
+  sharedSlug3: from('sharedSlug3', z3.object({ slug: z3.literal('shared'), title: z3.string() })),
+  optionalId: list('optionalId', { id: z.literal('plain').optional(), title }),
+  optionalId3: from('optionalId3', z3.object({ id: z3.literal('plain').optional(), title: z3.string() })),
+  prepared: list('prepared', { id: z.preprocess((value) => String(value).toLowerCase(), z.literal('x')), title }),
+  prepared3: from('prepared3', z3.object({ id: z3.preprocess((value) => String(value).toLowerCase(), z3.literal('x')), title: z3.string() })),
+  raceList: list('raceList', { title }),
+  raceFolder: folder('raceFolder', { title }),
   numbered: list('numbered', { id: z.literal(1), title }),
   missing: list('missing', { id: z.literal('fixed'), title }),
   stray: list('stray', { id: z.literal('real'), title }),
@@ -73,6 +88,15 @@ export const collections = {
 `);
 writeProjectFile('src/data/siteSettings.json', json([{ id: 'site-settings', title: 'S' }]));
 writeProjectFile('src/data/bySlug.json', json([{ slug: 'only', title: 'S' }]));
+for (const name of ['sharedSlug', 'sharedSlug3']) {
+  writeProjectFile(`src/data/${name}.json`, json([{ id: 'one', slug: 'shared', title: 'A' }, { id: 'two', slug: 'shared', title: 'B' }]));
+}
+for (const name of ['optionalId', 'optionalId3']) {
+  writeProjectFile(`src/data/${name}.json`, json([{ id: 'plain', title: 'A' }, { slug: 'two', title: 'B' }]));
+}
+writeProjectFile('src/data/raceList.json', json([{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }]));
+writeProjectFile('src/content/raceFolder/a.json', json({ title: 'A' }));
+writeProjectFile('src/content/raceFolder/b.json', json({ title: 'B' }));
 writeProjectFile('src/data/numbered.json', json([{ id: 1, title: 'S' }]));
 writeProjectFile('src/data/stray.json', json([{ id: 'real', title: 'S' }, { id: 'copy', title: 'C' }]));
 writeProjectFile('src/data/people.json', json([{ id: 'ada', title: 'Ada' }]));
@@ -129,6 +153,14 @@ try {
       people: null,
       keyed: null,
       eitherKey: null,
+      sharedSlug: null,
+      sharedSlug3: null,
+      optionalId: null,
+      optionalId3: null,
+      prepared: null,
+      prepared3: null,
+      raceList: { entryId: null, canCreate: false, keep: [] },
+      raceFolder: { entryId: null, canCreate: false, keep: [] },
       banner: { entryId: null, canCreate: false, keep: [] },
       emptyBanner: { entryId: null, canCreate: true, keep: [] },
       literalInFolder: null,
@@ -148,6 +180,34 @@ try {
       // Positive control: the entry itself still saves.
       assert.equal((await save(collection, slug, { title: 'Edited' })).status, 200);
       assert.equal(readJsonFile(`src/data/${collection}.json`)[0].title, 'Edited');
+    }
+  });
+
+  await check('an ordinary collection whose entries share a literal slug, or may leave out a literal id, takes and gives up entries', async () => {
+    const entries = { sharedSlug: ['one', { id: 'next', slug: 'shared', title: 'N' }], optionalId: ['plain', { slug: 'next', title: 'N' }] };
+    for (const name of ['sharedSlug', 'sharedSlug3', 'optionalId', 'optionalId3']) {
+      const [first, added] = entries[name.replace('3', '')];
+      assert.equal((await save(name, 'next', added)).status, 200, name);
+      assert.equal((await remove(name, first)).status, 200, name);
+      assert.equal(readJsonFile(`src/data/${name}.json`).length, 2, name);
+    }
+  });
+
+  await check('two deletes at once leave the last entry, and two creates at once make one', async () => {
+    const raceFiles = () => fs.readdirSync(filePath('src/content/raceFolder'));
+    const holds = { raceList: () => readJsonFile('src/data/raceList.json').length, raceFolder: () => raceFiles().length };
+    for (const [name, count] of Object.entries(holds)) {
+      assert.equal(count(), 2, `${name}: control`);
+      const deleted = await Promise.all([remove(name, 'a'), remove(name, 'b')]);
+      assert.deepEqual(deleted.map(({ status }) => status).sort(), [200, 409], name);
+      assert.equal(count(), 1, name);
+    }
+    writeProjectFile('src/data/raceList.json', '[]\n');
+    for (const file of raceFiles()) fs.rmSync(filePath(`src/content/raceFolder/${file}`));
+    for (const [name, count] of Object.entries(holds)) {
+      const created = await Promise.all(['one', 'two', 'three'].map((slug) => save(name, slug, { title: 'New' })));
+      assert.deepEqual(created.map(({ status }) => status).sort(), [200, 409, 409], name);
+      assert.equal(count(), 1, name);
     }
   });
 
@@ -204,6 +264,11 @@ try {
     const parsed = (schema) => ({ loaderType: 'file', schema: zodToJsonSchema(schema, { $refStrategy: 'none' }) });
     assert.equal(pinnedEntryId(parsed(zod3.object({ id: zod3.literal('x'), title: zod3.string() }))), 'x');
     assert.equal(pinnedEntryId(parsed(zod3.object({ id: zod3.string() }))), null);
+    const { loadSchemas } = await import('../server/utils/collections.js');
+    const { prepared, prepared3 } = await loadSchemas();
+    assert.equal(prepared.schema.properties.id.const, 'x', 'control: a preprocessed literal is still a const');
+    assert.equal(pinnedEntryId(prepared), null, "a preprocessor can make other ids the literal");
+    assert.equal(pinnedEntryId(prepared3), null);
   });
 } finally {
   console.warn = realWarn;

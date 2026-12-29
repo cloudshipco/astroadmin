@@ -15,7 +15,7 @@ import { validateStoredEntry, dropRefusedBlanks } from '../utils/content-validat
 import { loadSchemas } from '../utils/collections.js';
 import { getConfig } from '../config.js';
 import { isContentPathError } from '../utils/glob-files.js';
-import { createRefusal, deleteRefusal } from '../utils/singletons.js';
+import { deleteUnlessRefused, saveUnlessRefused } from '../utils/singletons.js';
 
 const router = express.Router();
 
@@ -231,17 +231,14 @@ router.post('/:collection/:slug', async (req, res) => {
 
     const dataToStore = await dataToWrite(collection, data, req.body.blankOptionals);
 
-    // A single-entry collection takes no second entry (#106).
-    const refusal = await createRefusal(collection, slug);
-    if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
-
-    // Write content
-    const result = await writeContent(collection, slug, {
+    // Write content. A single-entry collection takes no second entry (#106).
+    const { refusal, result } = await saveUnlessRefused(collection, slug, () => writeContent(collection, slug, {
       data: dataToStore,
       ...bodyToWrite(req.body),
       type: type || 'content',
       saveOrder: parseSaveOrder(req.body.saveOrder),
-    }, locale);
+    }, locale));
+    if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
 
     res.json({
       success: true,
@@ -287,13 +284,16 @@ router.put('/:collection/:slug', async (req, res) => {
       });
     }
 
-    // Write content
-    const result = await writeContent(collection, slug, {
-      data: await dataToWrite(collection, data, req.body.blankOptionals),
+    // Write content. The entry may have been deleted since the check above, and
+    // then this would create it, which a single-entry collection may refuse.
+    const dataToStore = await dataToWrite(collection, data, req.body.blankOptionals);
+    const { refusal, result } = await saveUnlessRefused(collection, slug, () => writeContent(collection, slug, {
+      data: dataToStore,
       ...bodyToWrite(req.body),
       type: type || 'content',
       saveOrder: parseSaveOrder(req.body.saveOrder),
-    }, locale);
+    }, locale));
+    if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
 
     res.json({
       success: true,
@@ -327,10 +327,8 @@ router.delete('/:collection/:slug', async (req, res) => {
     const { collection, slug } = req.params;
     const locale = await getLocaleFromRequest(req);
 
-    const refusal = await deleteRefusal(collection, slug, locale);
+    const { refusal, result } = await deleteUnlessRefused(collection, slug, locale, () => deleteContent(collection, slug, locale));
     if (refusal) return res.status(409).json({ success: false, error: 'Entry not deleted', message: refusal });
-
-    const result = await deleteContent(collection, slug, locale);
 
     res.json({
       success: true,

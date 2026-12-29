@@ -8,12 +8,12 @@
  * by it, so a hidden button is never the only guard.
  *
  * A collection is single-entry when
- *   - it is a file() collection whose schema pins the entry's identity with a
- *     literal: `id: z.literal('site-settings')`, or, where entries are keyed
- *     by slug, `slug: z.literal(...)` with no `id` declared (Astro's file()
- *     loader keys an entry by `id ?? slug`). No other entry can be valid.
- *     Not where the file is an object: its keys are the entry ids, so every
- *     entry can hold the same literal; or
+ *   - it is a file() collection whose schema proves that every entry has the
+ *     same key (Astro's file() loader keys an entry by `id ?? slug`): a
+ *     required literal id, `id: z.literal('site-settings')`; or, where the
+ *     object is .strict() and declares no `id`, a required literal `slug`. No
+ *     other entry can be valid. Not where the file is an object: its keys are
+ *     the entry ids, so every entry can hold the same literal; or
  *   - `singletons` in astroadmin.config.js names it (any loader).
  *
  * On a site with translations an entry is several files, and what may not be
@@ -25,7 +25,8 @@
 import { getConfig } from '../config.js';
 import { loadSchemas } from './collections.js';
 import { contentExists, getAvailableLocales, listSlugs } from './content.js';
-import { isObjectFile } from './schema-parser.js';
+import { DATE_TEXT_MARKER, isObjectFile } from './schema-parser.js';
+import { createTaskQueue } from './task-queue.js';
 
 export const CREATE_REFUSED = 'This collection holds one entry only, so another cannot be added.';
 export const DELETE_REFUSED = 'This entry cannot be deleted: the site always needs it.';
@@ -44,19 +45,26 @@ export const DELETE_REFUSED = 'This entry cannot be deleted: the site always nee
  */
 
 /**
- * The entry name a file() collection's schema pins, or null. Only a literal
- * the schema applies to every entry counts: beside a declared `slug`, an
- * optional `id` could be left out and the entry keyed by its slug.
+ * The entry name a file() collection's schema pins, or null when an entry
+ * under another name could be valid:
+ *   - a literal that is optional can be left out, and the entry keyed by its
+ *     slug (or skipped);
+ *   - a literal `slug` says nothing while an entry may also carry an `id`,
+ *     which any object that is not .strict() accepts, declared or not;
+ *   - a z.preprocess() (DATE_TEXT_MARKER) can turn other values into the
+ *     literal, and the loader reads the value before it.
  * @param {Object|undefined} collectionSchema - one value of loadSchemas()
  * @returns {string|null}
  */
 export function pinnedEntryId(collectionSchema) {
-  if (collectionSchema?.loaderType !== 'file') return null;
-  const properties = collectionSchema.schema?.properties || {};
-  const required = collectionSchema.schema?.required || [];
-  const identityKey = Object.hasOwn(properties, 'id') ? 'id' : 'slug';
-  if (identityKey === 'id' && Object.hasOwn(properties, 'slug') && !required.includes('id')) return null;
-  const pinned = Object.hasOwn(properties, identityKey) ? properties[identityKey]?.const : undefined;
+  const schema = collectionSchema?.schema;
+  if (collectionSchema?.loaderType !== 'file' || !schema || schema[DATE_TEXT_MARKER] === true) return null;
+  const properties = schema.properties || {};
+  const mayHaveId = Object.hasOwn(properties, 'id') || schema.additionalProperties !== false;
+  const identityKey = mayHaveId ? 'id' : 'slug';
+  const identity = Object.hasOwn(properties, identityKey) ? properties[identityKey] : null;
+  if (!identity || !(schema.required || []).includes(identityKey) || identity[DATE_TEXT_MARKER] === true) return null;
+  const pinned = identity.const;
   return pinned === undefined || pinned === null || pinned === '' ? null : String(pinned);
 }
 
@@ -128,29 +136,51 @@ function lastFileNeeded(files, defaultLocale) {
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-/**
- * Why a save would add an entry a single-entry collection may not hold, or
- * null. Saving an entry already there (a stray one, a translation) is allowed.
- * @returns {Promise<string|null>}
- */
-export async function createRefusal(collection, slug) {
-  const slugs = await singletonSlugs(collection);
-  if (slugs === null || slugs.includes(slug)) return null;
-  const { entryId, canCreate } = await singletonOf(collection, slugs);
-  return canCreate && (entryId === null || entryId === slug) ? null : CREATE_REFUSED;
+// What may be created or deleted is decided from the entries there are, so
+// the decision and the write it allows are one step per collection: of two
+// deletes at once the second sees the first's result. Held only by the
+// single-entry collections, and never inside a checkout hold: the write takes
+// its own (content-files.js), and holding one while waiting for a file's queue
+// would deadlock with a publish waiting for the checkout.
+const oneAtATime = createTaskQueue();
+
+/** `write()`, unless `refusalOf()` says why not. */
+async function writeUnlessRefused(collection, refusalOf, write) {
+  if ((await singletonOf(collection, [])) === null) return { refusal: null, result: await write() };
+  return oneAtATime(collection, async () => {
+    const refusal = await refusalOf();
+    return refusal ? { refusal, result: null } : { refusal: null, result: await write() };
+  });
 }
 
 /**
- * Why an entry (on a site with translations, its file in `locale`) may not be
- * deleted, or null.
+ * Run a save, unless it would add an entry a single-entry collection may not
+ * hold. Saving an entry already there (a stray one, a translation) is allowed.
+ * @template Result
+ * @param {string} collection
+ * @param {string} slug
+ * @param {() => Promise<Result>} save
+ * @returns {Promise<{refusal: string|null, result: Result|null}>} `refusal` is
+ *   why the save did not run
  */
-export async function deleteRefusal(collection, slug, locale = null) {
-  const singleton = await singletonOf(collection);
-  if (!singleton?.keep.includes(slug)) return null;
-  return singleton.keepLocale === undefined || singleton.keepLocale === locale ? DELETE_REFUSED : null;
+export function saveUnlessRefused(collection, slug, save) {
+  return writeUnlessRefused(collection, async () => {
+    const slugs = await listSlugs(collection);
+    if (slugs.includes(slug)) return null;
+    const singleton = await singletonOf(collection, slugs);
+    if (!singleton) return null;
+    return singleton.canCreate && (singleton.entryId === null || singleton.entryId === slug) ? null : CREATE_REFUSED;
+  }, save);
 }
 
-/** A single-entry collection's slugs; null, without listing, for any other. */
-async function singletonSlugs(collection) {
-  return (await singletonOf(collection, [])) === null ? null : listSlugs(collection);
+/**
+ * Run the deletion of an entry (on a site with translations, of its file in
+ * `locale`), unless a single-entry collection needs it. See saveUnlessRefused.
+ */
+export function deleteUnlessRefused(collection, slug, locale, remove) {
+  return writeUnlessRefused(collection, async () => {
+    const singleton = await singletonOf(collection);
+    if (!singleton?.keep.includes(slug)) return null;
+    return singleton.keepLocale === undefined || singleton.keepLocale === locale ? DELETE_REFUSED : null;
+  }, remove);
 }

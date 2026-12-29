@@ -103,8 +103,9 @@ const siteSettings = defineCollection({
 });
 ```
 
-So is one whose entries have no `id` and a fixed `slug`. List any other in
-`singletons`:
+So is one whose entries are keyed by a fixed `slug`, where the schema is
+`.strict()` and declares no `id` (otherwise an entry could carry an `id` of its
+own). List any other in `singletons`:
 
 ```javascript
 export default {
