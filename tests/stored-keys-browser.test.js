@@ -17,7 +17,7 @@
  *   - Ctrl+S on an untouched entry leaves its file byte for byte, for each kind
  *     of file, and sends nothing for an entry no form can hold (a string, a
  *     list no schema describes), which is shown read-only;
- *   - a block, card or reference dragged with the mouse onto a sibling list
+ *   - a block, card, reference or inline row dragged with the mouse onto a sibling list
  *     stays where it was, on the page and in the item modal, and one dragged
  *     within its list moves with its own keys; one brought back to its own row,
  *     cancelled with Escape or dropped outside its list moves and saves nothing;
@@ -61,7 +61,8 @@ import { file, glob } from 'astro/loaders';
 const collection = (name, schema) => defineCollection({ loader: glob({ pattern: '**/*.md', base: './src/content/' + name }), schema: z.object(schema) });
 const strips = z.array(z.discriminatedUnion('type', [z.object({ type: z.literal('hero'), heading: z.string() })]));
 const people = z.array(z.object({ name: z.string(), detail: z.object({ tone: z.string() }) }));
-const pairs = { left: strips, right: strips, leftCards: people, rightCards: people, leftPages: z.array(reference('about')), rightPages: z.array(reference('about')) };
+const rows = z.array(z.object({ label: z.string() }));
+const pairs = { left: strips, right: strips, leftCards: people, rightCards: people, leftPages: z.array(reference('about')), rightPages: z.array(reference('about')), leftRows: rows, rightRows: rows, leftWords: z.array(z.string()), rightWords: z.array(z.string()) };
 const folder = (name, schema) => defineCollection({ loader: glob({ pattern: '**/*.{md,json}', base: './src/content/' + name }), ...(schema ? { schema } : {}) });
 export const collections = {
   news: defineCollection({ loader: file('src/data/news.json'), schema: z.object({ title: z.string() }) }),
@@ -149,6 +150,10 @@ const SIDES = {
   rightCards: [person('c', 3)],
   leftPages: ['p1', 'p2'],
   rightPages: ['p3'],
+  leftRows: [{ label: 'r1', owner: 1 }, { label: 'r2', owner: 2 }],
+  rightRows: [{ label: 'r3', owner: 3 }],
+  leftWords: ['w1', 'w2'],
+  rightWords: ['w3'],
 };
 const SIDES_ENTRY = { title: 'Sides', ...SIDES, sections: [{ name: 'S', ...SIDES }] };
 writeProjectFile('src/content/sides/both.en.json', JSON.stringify(SIDES_ENTRY));
@@ -382,6 +387,8 @@ try {
     ['left', 'right', '.block-item', '.block-drag-handle'],
     ['leftCards', 'rightCards', '.array-card', '.array-card-handle'],
     ['leftPages', 'rightPages', '.reference-card', '.reference-card-handle'],
+    ['leftRows', 'rightRows', '.array-item', '.array-item-handle'],
+    ['leftWords', 'rightWords', '.array-item', '.array-item-handle'],
   ];
   const dragEach = async (root, target) => {
     for (const [left, right, row, handle] of KINDS) {
@@ -390,7 +397,7 @@ try {
       await mouseDrag(list(left).nth(1).locator(handle), drop, target === 'sibling' ? 'bottom' : 'top');
     }
   };
-  const reversed = () => ({ ...SIDES, left: [...SIDES.left].reverse(), leftCards: [...SIDES.leftCards].reverse(), leftPages: [...SIDES.leftPages].reverse() });
+  const reversed = () => ({ ...SIDES, left: [...SIDES.left].reverse(), leftCards: [...SIDES.leftCards].reverse(), leftPages: [...SIDES.leftPages].reverse(), leftRows: [...SIDES.leftRows].reverse(), leftWords: [...SIDES.leftWords].reverse() });
   const readSides = () => JSON.parse(fs.readFileSync(filePath('src/content/sides/both.en.json'), 'utf8'));
   const savedSides = async (title) => {
     for (let attempt = 0; attempt < 80 && readSides().title !== title; attempt++) await page.waitForTimeout(100);
@@ -419,7 +426,7 @@ try {
         await open('sides', 'both');
         posts.length = 0;
         const rows = page.locator(`#contentForm [data-field="${left}"] ${row}`);
-        const order = () => rows.allTextContents();
+        const order = () => rows.evaluateAll((all) => all.map((item) => item.textContent + [...item.querySelectorAll('input')].map((input) => input.value)));
         const shown = await order();
         const dragged = await rows.nth(1).elementHandle();
         await page.mouse.move(...await centre(rows.nth(1).locator(handle)));
@@ -447,6 +454,27 @@ try {
     await dragEach(page.locator('#contentForm'), 'own');
     await control('title').fill('moved');
     assert.deepStrictEqual(await savedSides('moved'), { ...SIDES_ENTRY, title: 'moved', ...reversed() });
+  });
+  await check('an inline row moves by its handle only: not by its text box or its edge', async () => {
+    await open('sides', 'both');
+    posts.length = 0;
+    const rows = page.locator('#contentForm [data-field="leftWords"] .array-item');
+    const words = () => rows.locator('input').evaluateAll((inputs) => inputs.map((input) => input.value));
+    const before = await words();
+    await mouseDrag(rows.nth(1).locator('input'), rows.first(), 'top');
+    const box = await rows.nth(1).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + 3);
+    await page.mouse.down();
+    for (let step = 1; step <= 6; step++) await page.mouse.move(box.x + box.width / 2 + step, box.y - step * 6);
+    await page.mouse.up();
+    await page.waitForTimeout(1300); // past the autosave
+    assert.deepEqual(await words(), before);
+    assert.deepEqual(posts, []);
+    await mouseDrag(rows.nth(1).locator('.array-item-handle'), rows.first(), 'top');
+    assert.deepEqual(await words(), [...before].reverse(), 'control: the handle moves it');
+    await mouseDrag(rows.nth(1).locator('.array-item-handle'), rows.first(), 'top');
+    assert.deepEqual(await words(), before);
+    for (let attempt = 0; attempt < 60 && JSON.stringify(readSides().leftWords) !== JSON.stringify(before); attempt++) await page.waitForTimeout(100);
   });
   await check('in the item modal: the same', async () => {
     const editSection = async (target, title) => {

@@ -832,8 +832,8 @@ queue, so the old body is never written back.
     for form lists, and a row never leaves its list. An entry whose root its form cannot hold
     (`formHoldsEntry`) gets no form and no saver. `unrendered-keys`,
     `field-paths`, `stored-keys-browser` (slow): rules (7) and (8) above; also
-    file() entries without languages, read-only roots, real mouse drags (a cancelled or returned one
-    saves nothing), and an unsent edit when the language is switched.
+    file() entries without languages, read-only roots, real mouse drags (blocks, cards, references and inline
+    rows, the last by their handle only; a cancelled or returned one saves nothing), and an unsent edit when the language is switched.
   - `plain-warnings` (#60): `issue-sentences.js` rewords an issue only when its message equals
     zod's own default for it; a site's own message is shown as written. `new-entry-browser`: new
     entries, enums, cards and warnings in the real dashboard, by the saved file.

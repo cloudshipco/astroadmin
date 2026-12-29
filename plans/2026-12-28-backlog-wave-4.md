@@ -1,6 +1,6 @@
 # Backlog wave 4
 
-Status: built and reviewed on branch `backlog-wave-4` (from 4fb3525, 1.12.3). Not pushed, not released.
+Status: built and reviewed on branch `backlog-wave-4` (from 4fb3525, 1.12.3). Pull request #107, for 1.13.0. Not released.
 
 Six lanes in their own worktrees, merged by one coordinator, then three fresh
 reviewers and four fix lanes.
@@ -53,6 +53,11 @@ Left: numbers above 2^53 in two rows edited and swapped in one save (as in
 
 The first publish after upgrading knows nothing of the remote by its URL yet,
 so a commit force-pushed away just before it can come back that once.
+
+## Drag on simple lists
+
+The "Drag to reorder" handle on inline lists never did anything. It now moves
+the row, by the handle only, since the row itself is text boxes.
 
 ## Defaults the owner may reverse
 

@@ -3062,6 +3062,18 @@ function setupArrayHandlers(formElement, onBlockChange) {
     },
   });
 
+  // Drag to reorder the rows of an inline list. By the handle only: a row is
+  // text boxes, and selecting text in one with the mouse must not move it.
+  setupRowDrag(formElement, {
+    ...cardMarks,
+    rowSelector: '.array-item',
+    handleSelector: '.array-item-handle',
+    onMove: (list) => {
+      reindexArrayItems(list);
+      cardMoved();
+    },
+  });
+
   // Drag to reorder reference cards (testimonials, etc.)
   setupRowDrag(formElement, {
     ...cardMarks,
@@ -3075,8 +3087,8 @@ function setupArrayHandlers(formElement, onBlockChange) {
 }
 
 /**
- * Drag to reorder the rows of a list (blocks, cards, references), the one
- * implementation for all of them.
+ * Drag to reorder the rows of a list (blocks, cards, references, inline
+ * items), the one implementation for all of them.
  *
  * A row moves only within the list it was picked up from. In another list it
  * would carry the wrong schema and path, and what was stored for one row was
@@ -3087,13 +3099,15 @@ function setupArrayHandlers(formElement, onBlockChange) {
  * @param {HTMLElement} formElement
  * @param {object} options
  * @param {string} options.rowSelector - a row; its parent element is its list
+ * @param {string} [options.handleSelector] - the part of a row that drags it;
+ *   without one, the whole row does
  * @param {(row: HTMLElement, position: 'before'|'after') => void} options.mark -
  *   show that the dragged row would land there
  * @param {(list: HTMLElement) => void} options.unmark - take that away
  * @param {(list: HTMLElement, fromIndex: number, toIndex: number) => void} options.onMove -
  *   called once the row is in its new place
  */
-function setupRowDrag(formElement, { rowSelector, mark, unmark, onMove }) {
+function setupRowDrag(formElement, { rowSelector, handleSelector, mark, unmark, onMove }) {
   /** @type {?{row: HTMLElement, list: HTMLElement, target: ?HTMLElement, position: ?string}} */
   let drag = null;
   const rowsOf = (list) => [...list.children].filter((child) => child.matches(rowSelector));
@@ -3108,9 +3122,17 @@ function setupRowDrag(formElement, { rowSelector, mark, unmark, onMove }) {
     drag = null;
   };
 
+  // A dragstart names the row, not the part of it that was pressed.
+  let pressed = null;
+  formElement.addEventListener('mousedown', (e) => { pressed = e.target; });
+
   formElement.addEventListener('dragstart', (e) => {
     endDrag(); // one whose row was removed never told the form it ended
     if (!e.target.matches?.(rowSelector)) return;
+    if (handleSelector && !pressed?.closest(handleSelector)) {
+      e.preventDefault();
+      return;
+    }
     drag = { row: e.target, list: e.target.parentElement, target: null, position: null };
     drag.row.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
@@ -3305,7 +3327,7 @@ function reindexBlocks(formElement) {
 }
 
 /**
- * Reindex array items after removal
+ * Reindex array items after reordering or removal
  */
 function reindexArrayItems(arrayField) {
   reindexItems(directItems(arrayField, 'array-item'), arrayField.dataset.field);

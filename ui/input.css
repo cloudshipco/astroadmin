@@ -575,25 +575,30 @@
     @apply border-gray-300 shadow-sm;
   }
 
-  .array-card.dragging {
+  .array-card.dragging,
+  .array-item.dragging {
     @apply opacity-50 bg-gray-50;
   }
 
-  .array-card.drop-before {
+  .array-card.drop-before,
+  .array-item.drop-before {
     @apply relative;
   }
 
-  .array-card.drop-before::before {
+  .array-card.drop-before::before,
+  .array-item.drop-before::before {
     content: '';
     @apply absolute left-0 right-0 h-0.5 bg-primary-500 rounded;
     top: -5px;
   }
 
-  .array-card.drop-after {
+  .array-card.drop-after,
+  .array-item.drop-after {
     @apply relative;
   }
 
-  .array-card.drop-after::after {
+  .array-card.drop-after::after,
+  .array-item.drop-after::after {
     content: '';
     @apply absolute left-0 right-0 h-0.5 bg-primary-500 rounded;
     bottom: -5px;
