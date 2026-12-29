@@ -3139,7 +3139,12 @@ function setupRowDrag(formElement, { rowSelector, mark, unmark, onMove }) {
       if (drag.target) return;
       target = rows.at(-1);
     }
-    if (!target || target === row) return;
+    if (!target) return;
+    // Back on its own row: it stays where it is.
+    if (target === row) {
+      clearTarget();
+      return;
+    }
     if (target === drag.target && position === drag.position) return;
     clearTarget();
     drag.target = target;
