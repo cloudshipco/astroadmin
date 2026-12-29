@@ -389,6 +389,8 @@ export async function getAllCollections() {
         entryCount: entries.length,
         // Why a collection AstroAdmin cannot edit has no entries here.
         ...(uneditable ? { uneditable } : {}),
+        // A file() collection has no file per language, so no translations.
+        translatable: schemaInfo.loaderType !== 'file',
         schema: schemaInfo.schema || { type: 'object', properties: {} },
         discriminatedUnions: schemaInfo.discriminatedUnions || [],
         // Which blocks reference this collection (for component preview)

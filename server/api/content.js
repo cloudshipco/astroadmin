@@ -14,7 +14,7 @@ import {
 import { validateStoredEntry, dropRefusedBlanks } from '../utils/content-validation.js';
 import { loadSchemas } from '../utils/collections.js';
 import { getConfig } from '../config.js';
-import { isContentPathError } from '../utils/glob-files.js';
+import { ContentPathError, isContentPathError } from '../utils/glob-files.js';
 import { createRefusal, deleteRefusal } from '../utils/singletons.js';
 
 const router = express.Router();
@@ -32,7 +32,10 @@ function refusedPath(error, res) {
 
 /**
  * Extract locale from request query param
- * Returns null if i18n is disabled or no valid locale specified
+ * Returns null if i18n is disabled or no valid locale specified. A file()
+ * collection keeps every entry in one file, with no file per language: a
+ * translation of one would overwrite (or delete) the entry itself, so asking
+ * for a language other than the default is refused.
  * @param {Request} req - Express request
  * @returns {Promise<string|null>} - Locale code or null
  */
@@ -48,6 +51,9 @@ async function getLocaleFromRequest(req) {
 
   // Validate locale is in configured list
   if (locale && fullConfig.i18n.locales.includes(locale)) {
+    if (locale !== fullConfig.i18n.defaultLocale && (await loadSchemas())[req.params.collection]?.loaderType === 'file') {
+      throw new ContentPathError('The entries of this collection have no translations');
+    }
     return locale;
   }
 
