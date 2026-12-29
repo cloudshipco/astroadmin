@@ -124,8 +124,10 @@ export function openSingleItemEditor(item, schema, onSave, { isNew = false } = {
     }
   });
 
-  // Focus first input
+  // Focus the first input, unless the editor is already in a field: taking the
+  // cursor away put what they were typing into the wrong one.
   setTimeout(() => {
+    if (editModal.contains(document.activeElement)) return;
     const firstInput = editModal.querySelector('input:not([type="hidden"]), textarea, select');
     if (firstInput) firstInput.focus();
   }, 100);

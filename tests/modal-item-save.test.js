@@ -14,6 +14,8 @@
  *   - controls: a cleared nullable saves null, an emptied optional list is
  *     dropped, an untouched item is its stored self (an unrendered property
  *     included), and a property the schema does not render is kept.
+ *   - the modal's delayed focus of its first field leaves a field already in
+ *     use alone (on a slow machine, text went into the wrong field).
  *
  *   bun tests/modal-item-save.test.js
  */
@@ -207,6 +209,20 @@ await check('a new card: an optional number starts empty and is left out', async
   done(overlay);
   const saved = fg.extractFormData(form, schema);
   assert.deepEqual(saved.stats, [{ label: 'New', total: 0 }]);
+});
+
+await check('opening an item focuses its first field, but never takes the cursor from another', async () => {
+  const schema = toSchema(z.object({ stats: z.array(z.object({ label: z.string(), note: z.string() })) }));
+  const focusedAfterDelay = async (field) => {
+    const overlay = await openCard(render(schema, { stats: [{ label: 'L', note: 'N' }] }), 0);
+    if (field) overlay.querySelector(`[name="${field}"]`).focus();
+    await new Promise((resolve) => setTimeout(resolve, 150)); // past the modal's own delay
+    const { name } = document.activeElement;
+    done(overlay);
+    return name;
+  };
+  assert.equal(await focusedAfterDelay(null), 'label');
+  assert.equal(await focusedAfterDelay('note'), 'note');
 });
 
 finish();

@@ -495,6 +495,10 @@ try {
     const cell = modal.locator('.image-library-item[data-url="/images/photo.png"]');
     await cell.scrollIntoViewIfNeeded();
     const { left, centre, right } = edges(innerRect(await measure('.image-library-item[data-url="/images/photo.png"]', 'img')));
+    // Near the top: this cell is the selected one, with a tick at its centre.
+    const cellBox = await cell.boundingBox();
+    const sampleY = cellBox.y + cellBox.height / 5;
+    for (const point of [left, centre, right]) point.y = sampleY;
     for (const [name, point] of Object.entries({ left, centre, right })) {
       const onCell = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.image-library-item')?.dataset.url, [point.x, point.y]);
       assert.equal(onCell, '/images/photo.png', `${name} point is on the cell`);
