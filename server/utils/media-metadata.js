@@ -484,7 +484,7 @@ const DATA_URL = /;\s*base64\s*,/gi;
  */
 function walkXml(walk, buffer, start, blockEnd) {
   walk.charge(blockEnd - start);
-  if (UTF16_START.test(latin1(buffer, start, Math.min(start + 2, blockEnd)))) return walkUtf16Xml(walk, buffer, start, blockEnd);
+  if (UTF16_START.test(latin1(buffer, start, Math.min(start + 64, blockEnd)))) return walkUtf16Xml(walk, buffer, start, blockEnd);
   let end = blockEnd;
   while (end > start && buffer[end - 1] === 0) end--; // padding
   if (buffer.subarray(start, end).includes(0)) fail('a zero in XML');
@@ -598,8 +598,8 @@ function walkXml(walk, buffer, start, blockEnd) {
   return undefined;
 }
 
-/** A byte order mark, or a < two bytes wide. */
-const UTF16_START = /^(\xff\xfe|\xfe\xff|<\0|\0<)/;
+/** A byte order mark, or a < two bytes wide, after any white space. */
+const UTF16_START = /^(\xff\xfe|\xfe\xff|(\s\0)*<\0|(\0\s)*\0<)/;
 
 /** XML in UTF-16, read a byte a character; one Latin-1 lacks is read as `?`. */
 function walkUtf16Xml(walk, buffer, start, end) {
@@ -1545,27 +1545,28 @@ const looksLocated = (buffer) => hasNamedLocation(buffer, 0, buffer.length) || h
 // Drones and dash cams write the position as subtitles, in the video's data:
 // GPS(98.7654,-12.3456,16), [latitude: 12.3456] [longitude: 98.7654], N12.3456 W98.7654.
 // The word GPS alone, or one number after it, is not a position; nor are two
-// numbers with nothing to say that they are one.
-const DEGREES = '[+-]?\\d{1,3}\\.\\d{3,12}';
+// numbers with nothing to say that they are one. A number counts whole, never
+// the end of a longer one (the 40.125 in 640.125).
+const DEGREES = '(?<![\\d.])[+-]?\\d{1,3}\\.\\d{3,}(?!\\.?\\d)';
 const BETWEEN = '[\\s,;/|]{1,4}';
 const LATITUDE_FIELD = `\\blat(?:itude)?[^\\w\\n]{1,6}${DEGREES}`;
 const LONGITUDE_FIELD = `\\b(?:lng|long?|longt?itude)[^\\w\\n]{1,6}${DEGREES}`;
 const DEGREE_SIGN = '\\xc2?\\xb0\\s?';
 const POSITION_CAPTION = new RegExp([
-  `(?:GPS|HOME)[\\s:=(\\[]{0,6}(?:[NSEW]\\s?:?\\s?)?${DEGREES}\\s?[NSEW]?${BETWEEN}(?:[NSEW]\\s?:?\\s?)?${DEGREES}`,
+  `(?:GPS|HOME)(?:\\s(?:coordinates?|coords?|position|location))?[\\s:=(\\[]{0,6}(?:[NSEW]\\s?:?\\s?)?${DEGREES}\\s?[NSEW]?${BETWEEN}(?:[NSEW]\\s?:?\\s?)?${DEGREES}`,
   `${LATITUDE_FIELD}[\\s\\S]{1,40}?${LONGITUDE_FIELD}`,
   `${LONGITUDE_FIELD}[\\s\\S]{1,40}?${LATITUDE_FIELD}`,
   `\\b[NS]\\s?:?\\s?${DEGREES}(?:${DEGREE_SIGN})?${BETWEEN}[EW]\\s?:?\\s?${DEGREES}`,
   `\\b[EW]\\s?:?\\s?${DEGREES}(?:${DEGREE_SIGN})?${BETWEEN}[NS]\\s?:?\\s?${DEGREES}`,
-  `\\d\\.\\d{3,12}(?:${DEGREE_SIGN})?\\s?[NS]${BETWEEN}\\d{1,3}\\.\\d{3,12}(?:${DEGREE_SIGN})?\\s?[EW]\\b`,
+  `${DEGREES}(?:${DEGREE_SIGN})?\\s?[NS]${BETWEEN}${DEGREES}(?:${DEGREE_SIGN})?\\s?[EW]\\b`,
   // Degrees, minutes and seconds: 12 20'44"S 98 45'55"W, with degree signs
   `\\d${DEGREE_SIGN}\\d{1,2}[^\\w\\n]{1,4}(?:\\d{1,2}(?:\\.\\d{1,6})?[^\\w\\n]{1,4})?[NS][^\\w\\n]{1,4}\\d{1,3}${DEGREE_SIGN}\\d`,
   // NMEA, as a GPS receiver writes it: 1220.74068,S,09845.92592,W
-  '\\d{4}\\.\\d{3,8},[NS],\\d{5}\\.\\d{3,8},[EW]',
+  '(?<![\\d.])\\d{4}(?:\\.\\d+)?,[NS],\\d{5}(?:\\.\\d+)?,[EW]',
 ].join('|'), 'gi');
 
 /** In every caption above, and hardly ever in video: only text around one is read closely. */
-const DEGREES_START = /\d\.\d{3}|\xb0\s?\d/g;
+const DEGREES_START = /\d\.\d{3}|\xb0\s?\d|\d,[NS],\d/gi;
 const CAPTION_REACH = 120;
 const MAX_CAPTION_TEXT = 2 * 1024 * 1024;
 

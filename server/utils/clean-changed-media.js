@@ -6,7 +6,7 @@
  * Only media a push would newly make public is read: what differs, under the
  * configured git paths, between the working tree and what the branch's
  * upstream is known to have. The caller says what that is (Publish's rebase
- * asks the same, api/publish.js), so a photo the upstream has, or had before
+ * goes by the same, api/publish.js), so a photo the upstream has, or had before
  * it was rewound, is not rewritten. Runs inside the caller's exclusive
  * checkout hold.
  * Never stops a publish: a file that cannot be cleaned is logged and named in
@@ -37,6 +37,7 @@ const MAX_HISTORY_BYTES = 256 * 1024 * 1024;
  * @property {boolean} isPushed - whether the branch has an upstream at all
  * @property {string[]} known - commits the upstream is known to have had
  * @property {string|null} base - the last of them the branch was on, else where the two part
+ * @property {boolean} [isEmpty] - the upstream has nothing of this branch: every file is new to it
  */
 
 /**
@@ -60,13 +61,14 @@ function warningFor(file, code) {
 
 /**
  * Site-relative paths of files that are new or changed since the base; with
- * none (no upstream, or nothing known of it), since the last commit.
+ * none (no upstream, or nothing known of it), since the last commit. All of
+ * them when the upstream is empty.
  */
-async function changedFiles(git, gitPaths, base) {
+async function changedFiles(git, gitPaths, { base, isEmpty = false }) {
   const list = async (...args) => (await git.raw([...args, '--', ...gitPaths])).split('\0').filter(Boolean);
   const untracked = await list('ls-files', '-z', '--others', '--exclude-standard');
   const head = (await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD'])).trim();
-  if (!head) return [...untracked, ...await list('ls-files', '-z', '--cached')];
+  if (!head || isEmpty) return [...untracked, ...await list('ls-files', '-z', '--cached')];
   const changed = await list('diff', ...NO_DIFF_PROGRAMS, '--name-only', '-z', '--relative', '--no-renames', '--diff-filter=d', base ?? head);
   return [...new Set([...untracked, ...changed])];
 }
@@ -175,7 +177,7 @@ export async function cleanChangedMedia(git, pushedState) {
     const { projectRoot } = fullConfig.paths;
     const gitPaths = getAllowedGitPaths(fullConfig);
     if (gitPaths.length === 0 || fullConfig.images?.stripLocation === false) return [];
-    for (const file of (await changedFiles(git, gitPaths, pushedState.base)).filter(isMedia)) {
+    for (const file of (await changedFiles(git, gitPaths, pushedState)).filter(isMedia)) {
       const warning = await cleanFile(projectRoot, file);
       if (warning) warnings.push(warning);
     }

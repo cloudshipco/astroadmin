@@ -452,7 +452,10 @@ publish.
 
 A photo being written goes first into `.astroadmin/partial/` in the site's
 root, which git ignores and no build reads. If the server stops half way, the
-next publish or commit deletes what it left there.
+next publish or commit deletes what it left there. If that folder cannot be
+made (the admin may write to the image folders only), the photo is written
+beside its final place instead, and a copy left by a stopped server is yours to
+delete.
 
 To keep everything the camera wrote:
 

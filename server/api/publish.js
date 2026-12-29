@@ -155,11 +155,15 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
   outcome.commitResult = prepared.commitResult;
   outcome.mediaWarnings = prepared.mediaWarnings;
   if (!prepared.ready) return outcome;
-  const { upstream } = prepared;
+  const { upstream, position } = prepared;
 
   // The check's build is reused for the doctor's click-to-edit scan (capped,
   // never fails the publish), so the editor can show coverage without a build.
   const check = await checkHeadWithAstro(fullConfig, { onBuilt: (build) => recordDoctorAfterCheck(fullConfig, build) });
+  // Nobody switched the branch or committed while the check ran: it was of the
+  // commit prepared here, and a deployment builds from this checkout.
+  if (check.commit && check.commit !== position.head) throw new MovedError(position, check.commit);
+  await assertStillAt(git, position);
   outcome.check = check;
   // The rebase replays the commit with a new hash; report the one checked.
   if (outcome.commitResult) outcome.commitResult = { ...outcome.commitResult, commit: check.commit };
@@ -190,15 +194,16 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
  * unfinished git operation or a repository whose files go through a git
  * filter, commit
  * (when `commit` is given) and, when `rebase(commitResult)` says so, rebase
- * onto the upstream. `ready` means go on to check and push. Also the commit
+ * onto the upstream, which `pushes` (needed for that) has fetched. `ready`
+ * means go on to check and push, from `position`. Also the commit
  * route's path when it does not push. With
  * `hasChanges`, a false from it ends there with no commit.
- * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, ready: boolean, commitResult: object|null, mediaWarnings: import('../utils/clean-changed-media.js').MediaWarning[], upstream: {remote: string, ref: string}|null}>}
+ * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, ready: boolean, commitResult: object|null, mediaWarnings: import('../utils/clean-changed-media.js').MediaWarning[], upstream: {remote: string, ref: string}|null, position: Position|null}>}
  */
 export function commitInCheckout(fullConfig, git, commit, { rebase = () => false, pushes = false, hasChanges = null } = {}) {
   const { projectRoot } = fullConfig.paths;
   return withCheckoutExclusive(async () => {
-    const prepared = { blocked: false, blockedReason: null, conflict: false, localChanges: false, ready: false, commitResult: null, mediaWarnings: [], upstream: null };
+    const prepared = { blocked: false, blockedReason: null, conflict: false, localChanges: false, ready: false, commitResult: null, mediaWarnings: [], upstream: null, position: null };
     await removePartialFiles(projectRoot);
     // First, before any git command that could look inside one: a
     // submodule is its own repository, with its own config and hooks, and
@@ -243,7 +248,11 @@ export function commitInCheckout(fullConfig, git, commit, { rebase = () => false
       return prepared;
     }
     if (hasChanges && !(await hasChanges())) return prepared;
-    if (pushes && await pushesElsewhere(git)) {
+    // The branch and its upstream, read once: everything after goes by these,
+    // and stops if the checkout is no longer there (someone switched it).
+    let position = await readPosition(git);
+    const upstream = await findUpstream(git, position.headRef);
+    if (pushes && upstream && await pushesElsewhere(git, upstream)) {
       prepared.blocked = true;
       prepared.blockedReason = 'remote';
       return prepared;
@@ -251,15 +260,19 @@ export function commitInCheckout(fullConfig, git, commit, { rebase = () => false
     // What the upstream is known to have, read BEFORE the fetch moves
     // anything and before the editor's commit: no known value may reach past
     // that (lastKnownBase). One answer, for the photos and for the rebase.
-    const upstream = await findUpstream(git);
-    const known = upstream ? await knownUpstreamValues(git, upstream) : [];
-    const base = await lastKnownBase(git, await headCommit(git), known);
+    const known = upstream ? await knownUpstreamValues(git, upstream, position.headRef, { pushes }) : [];
+    const base = await lastKnownBase(git, position.head, known);
+    const fetched = pushes && upstream ? await fetchUpstream(git, upstream) : null;
     if (commit) {
-      // Photos' locations (#105). A branch on none of the known values has
-      // parted from the last (the tracking ref): the rebase replays from there.
-      const partedAt = base || known.length === 0 ? base
-        : (await git.raw(['merge-base', 'HEAD', known.at(-1)]).catch(() => '')).trim() || null;
-      prepared.mediaWarnings = await cleanChangedMedia(git, { isPushed: upstream !== null, known, base: partedAt });
+      prepared.mediaWarnings = await cleanChangedMedia(git, await pushedState(git, { upstream, known, base, fetched, head: position.head }));
+      try {
+        await assertStillAt(git, position);
+      } catch (error) {
+        if (!(error instanceof MovedError)) throw error;
+        console.error(`Publish refused: ${error.message}`);
+        prepared.blocked = true; // nothing committed: "in the middle of another change"
+        return prepared;
+      }
       try {
         prepared.commitResult = await commit();
       } catch (error) {
@@ -271,8 +284,9 @@ export function commitInCheckout(fullConfig, git, commit, { rebase = () => false
       }
     }
     if (!rebase(prepared.commitResult)) return prepared;
+    position = await positionAfterCommit(git, position);
     prepared.upstream = upstream;
-    const synced = upstream ? await rebaseOntoUpstream(git, upstream, base) : 'synced';
+    const synced = upstream && fetched ? await rebaseOntoUpstream(git, upstream, { base, upstreamHead: fetched, position }) : 'synced';
     if (synced === 'conflict') {
       prepared.conflict = true;
       return prepared;
@@ -281,9 +295,58 @@ export function commitInCheckout(fullConfig, git, commit, { rebase = () => false
       prepared.localChanges = true;
       return prepared;
     }
+    prepared.position = position;
     prepared.ready = true;
     return prepared;
   });
+}
+
+/**
+ * Where the checkout is.
+ * @typedef {object} Position
+ * @property {string} headRef - the branch's full ref, '' when HEAD is detached
+ * @property {string} head - its commit, '' on an unborn branch
+ */
+
+/** @returns {Promise<Position>} */
+async function readPosition(git) {
+  return { headRef: (await git.raw(['symbolic-ref', '--quiet', 'HEAD'])).trim(), head: await headCommit(git) };
+}
+
+/** Someone moved the checkout during a publish: the route answers with its fixed 500. */
+class MovedError extends Error {
+  constructor(expected, found) {
+    super(`the checkout was on ${expected.headRef || 'no branch'} at ${expected.head || 'no commit'}, and is now at ${found}`);
+    this.name = 'MovedError';
+  }
+}
+
+async function assertStillAt(git, position) {
+  const now = await readPosition(git);
+  if (now.headRef !== position.headRef || now.head !== position.head) throw new MovedError(position, `${now.headRef} ${now.head}`);
+}
+
+/** The position once this publish has committed, on the same branch and on top of `before`, or not. */
+async function positionAfterCommit(git, before) {
+  const after = await readPosition(git);
+  const parent = after.head === before.head ? before.head
+    : (await git.raw(['rev-parse', '--verify', '--quiet', `${after.head}^`])).trim();
+  if (after.headRef !== before.headRef || parent !== before.head) throw new MovedError(before, `${after.headRef} ${after.head}`);
+  return after;
+}
+
+/**
+ * What the photo check goes by (clean-changed-media.js): the base, else
+ * where the branch parts from what was fetched. When that was asked for and
+ * the two share nothing (a first push), every file is new to the upstream.
+ * @returns {Promise<import('../utils/clean-changed-media.js').PushedState>}
+ */
+async function pushedState(git, { upstream, known, base, fetched, head }) {
+  if (fetched === '') return { isPushed: true, known: [], base: null, isEmpty: true };
+  const published = fetched ? [...known, fetched] : known;
+  const partedAt = base || published.length === 0 || !head ? base
+    : (await git.raw(['merge-base', head, published.at(-1)]).catch(() => '')).trim() || null;
+  return { isPushed: upstream !== null, known: published, base: partedAt, isEmpty: Boolean(fetched) && !partedAt };
 }
 
 /**
@@ -364,8 +427,8 @@ async function gitPath(git, name) {
 }
 
 /**
- * Bring the checkout's branch onto its upstream: fetch the upstream branch,
- * rebase the local commits onto it in a THROWAWAY worktree, then move the
+ * Bring the checkout's branch onto its upstream, as fetched: rebase the local
+ * commits onto it in a THROWAWAY worktree, then move the
  * live checkout to the result with `git reset --keep`.
  *
  * `git pull --rebase` in the live checkout refused whenever ANY file had an
@@ -381,28 +444,21 @@ async function gitPath(git, name) {
  * the rebase stopped (aborted in the worktree; the live checkout was never
  * touched, so it is on its branch with the local commits intact), or
  * 'local-changes' when the incoming changes touch files with uncommitted
- * changes in the checkout (nothing moved; the commit stays local). A fetch
- * that fails (an unreachable remote, a branch not on the remote yet) is
- * logged and the publish goes on: if the remote has moved, the push is then
- * rejected and reported. Runs inside the exclusive checkout hold, so no save
- * lands while the checkout moves.
+ * changes in the checkout (nothing moved; the commit stays local). Runs
+ * inside the exclusive checkout hold, so no save lands while the checkout moves.
  * @param {import('simple-git').SimpleGit} git
  * @param {{remote: string, ref: string}} upstream
- * @param {string|null} base what the upstream was last known to have that the
- *   branch is on (lastKnownBase), read before this publish's commit
+ * @param {object} state
+ * @param {string|null} state.base what the upstream was last known to have that
+ *   the branch is on (lastKnownBase), read before this publish's commit
+ * @param {string} state.upstreamHead what it has now (fetchUpstream)
+ * @param {Position} state.position the branch, with this publish's commit; its
+ *   `head` is set to the rebased commit once the checkout is moved to it
  * @returns {Promise<'synced'|'conflict'|'local-changes'>}
  */
-async function rebaseOntoUpstream(git, upstream, base) {
-  const localHead = await headCommit(git);
+async function rebaseOntoUpstream(git, upstream, { base, upstreamHead, position }) {
+  const localHead = position.head;
   if (!localHead) return 'synced'; // an unborn branch has nothing to rebase
-  let upstreamHead;
-  try {
-    await git.raw(['fetch', ...FETCH_PROGRAMS, '--no-tags', '--quiet', upstream.remote, upstream.ref]);
-    upstreamHead = (await git.raw(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'])).trim();
-  } catch (fetchError) {
-    console.log('Fetch skipped:', fetchError.message);
-    return 'synced';
-  }
   // The record moves only once the branch is on what was fetched (here,
   // after the reset below, and after a push): a publish refused in between
   // leaves the branch on its old base, and a record already moved past it
@@ -434,18 +490,39 @@ async function rebaseOntoUpstream(git, upstream, base) {
   if (rebased === null) return 'conflict';
 
   // The exclusive hold keeps the editor out; this keeps a person's commit
-  // made meanwhile from being reset away.
-  const headNow = (await git.raw(['rev-parse', 'HEAD'])).trim();
-  if (headNow !== localHead) throw new Error(`HEAD moved from ${localHead} to ${headNow} during the rebase`);
+  // made meanwhile, or a branch they switched to, from being reset away.
+  await assertStillAt(git, position);
   try {
     await git.raw(['reset', '--quiet', '--keep', rebased]);
   } catch (resetError) {
     console.error('Publish refused: uncommitted changes in the checkout are in files the upstream changes:', resetError.message);
     return 'local-changes';
   }
+  position.head = rebased;
   await recordUpstream(git, upstream, upstreamHead);
   console.log('✅ Rebased onto the latest changes');
   return 'synced';
+}
+
+/**
+ * Fetch the upstream branch.
+ * @returns {Promise<string|null>} its commit; '' when the remote answers that
+ *   it has no such branch (a first push); null when it could not be asked:
+ *   logged, and the publish goes on, since a push that cannot work is reported
+ */
+async function fetchUpstream(git, upstream) {
+  try {
+    await git.raw(['fetch', ...FETCH_PROGRAMS, '--no-tags', '--quiet', upstream.remote, upstream.ref]);
+    return (await git.raw(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'])).trim();
+  } catch (fetchError) {
+    console.log('Fetch skipped:', fetchError.message);
+  }
+  try {
+    const listed = await git.raw(['ls-remote', FETCH_PROGRAMS[0], upstream.remote, upstream.ref]);
+    return listed.trim() === '' ? '' : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -457,9 +534,7 @@ async function rebaseOntoUpstream(git, upstream, base) {
  * would drop it from the branch. Refused rather than published wrongly. The
  * reason is logged only.
  */
-async function pushesElsewhere(git) {
-  const upstream = await findUpstream(git);
-  if (!upstream) return false;
+async function pushesElsewhere(git, upstream) {
   // No catch on these reads: a key that is not set resolves as '' (git exits
   // 1 and prints nothing), so a rejection is a config git could not read.
   const named = (await git.raw(['config', '--get', `remote.${upstream.remote}.url`])).trim() !== '';
@@ -515,26 +590,27 @@ async function isAncestor(git, ancestor, descendant) {
  * (fetched, or pushed by it): refs named by a digest, since the remote can
  * be a URL. Two per remote and branch, always written together: one by the
  * remote as the branch's config has it, one by the URL it is fetched from.
- * So the value is still found when the branch changes from a remote's name
- * to its URL or back (#101), and when a named remote's URL is rewritten
- * (another protocol, a new token).
+ * The value is the URL's, so it is still found when the branch changes from
+ * a remote's name to its URL or back (#101); the name's says which URL that
+ * name was last used for (knownUpstreamValues).
  * @param {import('simple-git').SimpleGit} git
  * @param {{remote: string, ref: string}} upstream
- * @returns {Promise<string[]>}
+ * @returns {Promise<{byName: string, byUrl: string}>}
  */
 async function upstreamRecordRefs(git, upstream) {
   // Prints the URL (insteadOf applied) and contacts nothing.
   const fetchUrl = (await git.raw(['ls-remote', '--get-url', upstream.remote])).trim();
-  return [...new Set([upstream.remote, fetchUrl])].map((remote) => {
+  const recordRef = (remote) => {
     const digest = crypto.createHash('sha256').update(`${remote}\0${upstream.ref}`).digest('hex').slice(0, 32);
     return `refs/astroadmin/upstream/${digest}`;
-  });
+  };
+  return { byName: recordRef(upstream.remote), byUrl: recordRef(fetchUrl) };
 }
 
 /** Record that the upstream branch was seen at `commit`. Best effort. */
 async function recordUpstream(git, upstream, commit) {
   try {
-    for (const refName of await upstreamRecordRefs(git, upstream)) {
+    for (const refName of new Set(Object.values(await upstreamRecordRefs(git, upstream)))) {
       await git.raw(['update-ref', '--no-deref', refName, commit]);
     }
   } catch (error) {
@@ -544,23 +620,25 @@ async function recordUpstream(git, upstream, commit) {
 
 /**
  * Commits the upstream branch is known to have pointed at, read before a
- * fetch: the admin's own record (upstreamRecordRefs, kept whatever the
- * remote's configuration) and the branch's remote-tracking ref, when it has
- * one (a person's `git fetch` or `git pull` moves it).
+ * fetch: the admin's own record for the remote's URL, and the branch's
+ * remote-tracking ref, when it has one (a person's `git fetch` or `git pull`
+ * moves it). The tracking ref goes by the remote's NAME, and keeps what
+ * another repository had after the URL is changed, so for a push it counts
+ * only while the name's record agrees with the URL's. With neither, the
+ * rebase and the photo check go by what is fetched.
+ * @param {string} headRef - the branch
+ * @param {{pushes: boolean}} options - a commit that goes nowhere fetches
+ *   nothing, and has only the tracking ref to tell new photos by
  * @returns {Promise<string[]>}
  */
-async function knownUpstreamValues(git, upstream) {
-  const values = [];
-  for (const refName of await upstreamRecordRefs(git, upstream)) {
-    const recorded = await plainRefCommit(git, refName);
-    if (recorded) values.push(recorded);
-  }
-  const trackingRef = (await git.raw(['rev-parse', '--symbolic-full-name', '@{upstream}']).catch(() => '')).trim();
-  if (trackingRef.startsWith('refs/')) {
-    const tracking = await plainRefCommit(git, trackingRef);
-    if (tracking) values.push(tracking);
-  }
-  return values;
+async function knownUpstreamValues(git, upstream, headRef, { pushes }) {
+  const { byName, byUrl } = await upstreamRecordRefs(git, upstream);
+  const recorded = await plainRefCommit(git, byUrl);
+  const values = recorded ? [recorded] : [];
+  if (pushes && (!recorded || await plainRefCommit(git, byName) !== recorded)) return values;
+  const trackingRef = (await git.raw(['for-each-ref', '--format=%(upstream)', headRef])).trim();
+  const tracking = trackingRef ? await plainRefCommit(git, trackingRef) : null;
+  return tracking ? [...values, tracking] : values;
 }
 
 /**
@@ -657,15 +735,15 @@ export async function rebaseInWorktree(git, localHead, upstreamHead, base = null
 }
 
 /**
- * The current branch's upstream, or null when HEAD is detached or the branch
- * tracks nothing. Reads the full ref name: `--short` can return "heads/main"
- * when a tag is also called "main", which names the wrong config keys. All
- * three reads print nothing when there is no answer; one that fails throws,
+ * A branch's upstream, or null when HEAD is detached or the branch tracks
+ * nothing. By the full ref name: `--short` can return "heads/main" when a tag
+ * is also called "main", which names the wrong config keys. Both reads print
+ * nothing when there is no answer; one that fails throws,
  * rather than pass for "nowhere to push".
+ * @param {string} headRef
  * @returns {Promise<{remote: string, ref: string}|null>}
  */
-async function findUpstream(git) {
-  const headRef = (await git.raw(['symbolic-ref', '--quiet', 'HEAD'])).trim();
+async function findUpstream(git, headRef) {
   if (!headRef.startsWith('refs/heads/')) return null;
   const branch = headRef.slice('refs/heads/'.length);
   const remote = (await git.raw(['config', '--get', `branch.${branch}.remote`])).trim();

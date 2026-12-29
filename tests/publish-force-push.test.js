@@ -11,7 +11,8 @@
  * reflog is gone; each then fell back to the merge-base and replayed the
  * removed commit, and the push put it back.
  *
- * Nor does naming the same remote another way in between lose it (#101).
+ * Nor does naming the same remote another way in between lose it (#101). A
+ * URL never published to is another remote, whatever it is called.
  *
  * Each scenario: the checkout publishes a commit (the mistake); a
  * developer force-pushes it away and pushes their own work; the editor
@@ -256,6 +257,49 @@ async function symrefScenario(which, { committedEarlier = false } = {}) {
 }
 
 /**
+ * The remote's URL is changed to another repository, which has not got
+ * everything this one had. What the first one was known to have, by the
+ * admin's record under the remote's name or by the tracking ref, says nothing
+ * of the second: no commit is dropped for not being there. With `andBack`,
+ * the first is then rewritten and returned to, and what IT dropped stays away.
+ */
+async function movedRemoteScenario(name, { andBack = false, nothingNew = false } = {}) {
+  const root = fs.mkdtempSync(path.join(tempRoot, 'moved-'));
+  const remote = path.join(root, 'remote.git');
+  const older = path.join(root, 'older.git');
+  const checkout = path.join(root, 'checkout');
+  git(root, 'init', '-q', '--bare', '-b', 'main', remote);
+  fs.mkdirSync(checkout);
+  git(checkout, 'init', '-q', '-b', 'main');
+  identity(checkout, 'Editor');
+  writeFile(checkout, 'a.md', 'a\n');
+  git(checkout, 'add', '-A');
+  git(checkout, 'commit', '-qm', 'initial');
+  git(checkout, 'remote', 'add', 'origin', remote);
+  git(checkout, 'push', '-q', '-u', 'origin', 'main');
+  git(root, 'clone', '-q', '--bare', remote, older);
+
+  await check(`the remote's URL changed to ${name}: no commit is dropped`, async () => {
+    assert.equal((await publish(checkout, 'page.md')).pushed, true);
+    git(checkout, 'remote', 'set-url', 'origin', older);
+    const moved = nothingNew ? await publishNothingNew(checkout) : await publish(checkout, 'edit.md');
+    assert.equal(moved.pushed, true, JSON.stringify(moved));
+    assert.ok(has(checkout, 'HEAD:page.md'), 'the earlier page is still on the branch');
+    assert.ok(has(older, 'main:page.md'), 'and was sent to the new remote');
+    if (!nothingNew) assert.ok(has(older, 'main:edit.md'));
+    if (!andBack) return;
+
+    // The tracking ref is the older copy's now; the record by URL is the first's.
+    git(remote, 'update-ref', 'refs/heads/main', 'main~1');
+    git(checkout, 'remote', 'set-url', 'origin', remote);
+    const back = await publish(checkout, 'back.md');
+    assert.equal(back.pushed, true, JSON.stringify(back));
+    assert.ok(has(remote, 'main:edit.md') && has(remote, 'main:back.md'), 'what only the other one had is sent to this one');
+    assert.equal(has(remote, 'main:page.md'), false, 'what this one dropped stays away');
+  });
+}
+
+/**
  * A remote that pushes somewhere other than it fetches from (`how`:
  * 'pushurl', 'pushInsteadOf' on a named remote, or 'pushInsteadOf' on a URL
  * branch.<b>.remote) is refused before anything is committed: the pushed
@@ -320,8 +364,9 @@ try {
   const unmapped = ({ checkout }) => git(checkout, 'config', '--replace-all', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other');
   await scenario('branch.main.remote changed from the name to its URL', () => {}, urlRemote);
   await scenario('branch.main.remote changed from the URL to its name', urlRemote, useName);
-  await scenario("the named remote's URL rewritten, with no tracking ref", unmapped,
-    ({ checkout, remote }) => git(checkout, 'remote', 'set-url', 'origin', `file://${remote}`));
+  await movedRemoteScenario('an older copy, by its name');
+  await movedRemoteScenario('an older copy, by its name, and back', { andBack: true });
+  await movedRemoteScenario('an older copy, by its name, with nothing new to publish', { nothingNew: true });
   await scenario('no reflog is kept', ({ checkout }) => {
     git(checkout, 'config', 'core.logAllRefUpdates', 'false');
     git(checkout, 'reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all');
