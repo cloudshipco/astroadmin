@@ -11,7 +11,9 @@
  * stays a string; a stored value keeps its type and text when it is moved,
  * and a quoted date stored under z.coerce.date(), or any schema that takes date
  * text, stays quoted. One an older release wrote into a real z.date(), which
- * the build refuses, is written as a date once the editor changes it.
+ * the build refuses, is written as a date once the editor changes it. The
+ * site's own zod is asked which form it reads (z.preprocess()), and a list row
+ * that cannot be told from another never takes that row's date.
  *
  *   bun tests/nested-dates.test.js
  */
@@ -68,9 +70,16 @@ export const collections = {
       loose: z.array(z.object({ on: z.coerce.date(), text: z.string() })).optional(),
       either: z.union([z.object({ on: z.date() }), z.object({ on: z.string(), text: z.string() })]).optional(),
       closed: z.date().nullable().optional(),
+      status: z.enum(['open', 'shut']).optional(),
+      tagged: z.object({ kind: z.literal('own'), when: z.date() }).nullable().optional(),
       coerced: z.coerce.date().optional(),
       prepared: z.preprocess((value) => (typeof value === 'string' ? new Date(value) : value), z.date()).optional(),
       dateOrText: z.union([z.date(), z.string()]).optional(),
+      textOnly: z.preprocess((value) => (typeof value === 'string' ? new Date(value) : null), z.date().nullable()).optional(),
+      blankable: z.preprocess((value) => (value === '' ? undefined : value), z.date().optional()).optional(),
+      wrapped: z.preprocess((value) => (typeof value?.on === 'string' ? { on: new Date(value.on) } : null), z.object({ on: z.date() }).nullable()).optional(),
+      cards: z.array(z.object({ label: z.string(), note: z.string().optional(), time: z.union([z.string(), z.date()]) })).optional(),
+      decks: z.array(z.object({ name: z.string(), items: z.array(z.object({ label: z.string(), note: z.string().optional(), time: z.coerce.date() })) })).optional(),
     }),
   }),
 };
@@ -269,11 +278,78 @@ meta:
   assert.deepEqual(validation, valid);
 });
 
+await check('a field the schema refuses beside it does not stop a date being one', async () => {
+  const { text } = await save(null, () => ({ title: 'T', status: 'gone', closed: '2026-02-01', tagged: { kind: 'other', when: '2026-02-02' } }));
+  assert.match(text, /^closed: 2026-02-01$/m);
+  assert.match(text, /^  when: 2026-02-02$/m);
+});
+
 await check('a plain union whose fitting branches disagree is left as sent, not guessed', async () => {
   const { text, validation } = await save(null, () => ({ title: 'T', either: { on: '2026-02-01', text: 'x' } }));
   assert.match(text, /'on': '2026-02-01'/);
   assert.deepEqual(validation, valid);
 });
+
+// The site's schema as a whole reads the saved entry; what does it make of one key?
+const readBySite = async (key) => {
+  const { loadSchemas } = await import('../server/utils/collections.js');
+  const { parseFrontmatter } = await import('../server/utils/content-format.js');
+  return (await loadSchemas()).pages._zodSchema.parse(parseFrontmatter(fs.readFileSync(pagePath, 'utf8')).data)[key];
+};
+
+await check('a preprocessor that turns only text into a date keeps text: changed, new, and in the object it wraps', async () => {
+  const stored = "---\ntitle: T\ntextOnly: '2026-05-01'\nwrapped:\n  'on': '2026-05-01'\n---\n";
+  const changed = await save(stored, (data) => ({ ...data, textOnly: '2026-05-02', wrapped: { on: '2026-05-03' } }));
+  assert.equal(changed.text, stored.replace("textOnly: '2026-05-01'", "textOnly: '2026-05-02'").replace("'on': '2026-05-01'", "'on': '2026-05-03'"));
+  assert.equal((await readBySite('textOnly')).toISOString(), '2026-05-02T00:00:00.000Z');
+  assert.equal((await readBySite('wrapped')).on.toISOString(), '2026-05-03T00:00:00.000Z');
+  const fresh = await save(null, () => ({ title: 'T', textOnly: '2026-05-02' }));
+  assert.match(fresh.text, /textOnly: '2026-05-02'/);
+  assert.equal((await readBySite('textOnly')).toISOString(), '2026-05-02T00:00:00.000Z');
+  // Stored unquoted, the site reads null: an edit writes the form it reads.
+  await save('---\ntitle: T\ntextOnly: 2026-05-01\n---\n', (data) => ({ ...data, textOnly: '2026-05-02' }));
+  assert.equal((await readBySite('textOnly')).toISOString(), '2026-05-02T00:00:00.000Z');
+});
+
+await check('a preprocessor that refuses date text still gets a date: new, and changed from a quoted one', async () => {
+  const fresh = await save(null, () => ({ title: 'T', blankable: '2026-05-02' }));
+  assert.match(fresh.text, /^blankable: 2026-05-02$/m);
+  assert.deepEqual(fresh.validation, valid);
+  const changed = await save("---\ntitle: T\nblankable: '2026-05-01'\n---\n", (data) => ({ ...data, blankable: '2026-05-02' }));
+  assert.match(changed.text, /^blankable: 2026-05-02$/m);
+  assert.deepEqual(changed.validation, valid);
+});
+
+for (const [key, wrap, indent] of [
+  ['cards', (rows) => rows, ''],
+  ['decks', (rows) => [{ name: 'D', items: rows }], '    '],
+]) {
+  const lead = key === 'decks' ? 'decks:\n  - name: D\n    items:\n' : 'cards:\n';
+  const row = (label, time, note = 'x') => `${indent}  - label: ${label}\n${indent}    note: ${note}\n${indent}    time: ${time}\n`;
+  const page = (...rows) => `---\ntitle: T\n${lead}${rows.join('')}---\n`;
+  const rowsOf = (data) => (key === 'decks' ? data.decks[0].items : data.cards);
+
+  await check(`${key}: a row edited to look like a deleted one does not take its time`, async () => {
+    const { text } = await save(page(row('Draft', "'2026-04-02'", 'old'), row('Live', '2026-04-02T14:30:00Z', 'new')),
+      (data) => ({ ...data, [key]: wrap([{ ...rowsOf(data)[0], label: 'Live', note: 'new' }]) }));
+    assert.equal(text, page(row('Live', "'2026-04-02'", 'new')));
+  });
+
+  await check(`${key}: a card added where one was deleted keeps the day typed into it, with no time`, async () => {
+    const { text } = await save(page(row('Old', '2026-04-02T14:30:00Z')), (data) => ({ ...data, [key]: wrap([{ label: 'New', note: 'x', time: '2026-04-02' }]) }));
+    assert.doesNotMatch(text, /14:30/);
+    assert.match(text, /time: '?2026-04-02'?\n/);
+  });
+
+  await check(`${key}: untouched dates keep their type, day and time when rows are deleted, moved and edited at once`, async () => {
+    const { text } = await save(page(row('A', '2026-04-01'), row('B', '2026-04-02T14:30:00.000Z'), row('C', "'2026-04-03'"), row('D', '2026-04-04')),
+      (data) => {
+        const [first, second, third] = rowsOf(data);
+        return { ...data, [key]: wrap([{ ...third, label: 'C2' }, { ...second, label: 'B2' }, { ...first, label: 'A2' }]) };
+      });
+    assert.equal(text, page(row('C2', "'2026-04-03'"), row('B2', '2026-04-02T14:30:00.000Z'), row('A2', '2026-04-01')));
+  });
+}
 
 await check('an untouched save is byte-identical', async () => {
   for (const original of [STORED, LOOSE]) assert.equal((await save(original, (data) => data)).text, original);

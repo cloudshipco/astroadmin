@@ -16,6 +16,7 @@ import fs from 'fs';
 import zodToJsonSchema from 'zod-to-json-schema';
 import { isKeyedCollection } from './file-loader-items.js';
 import { IMAGE_KEY, REFERENCE_KEY } from './schema-stand-ins.js';
+import { DATE_ZOD, isDateNode } from './content-dates.js';
 
 /**
  * The keywords this parser adds to the JSON Schema: IMAGE_MARKER (Astro's
@@ -85,6 +86,9 @@ export { astroZod as z };
 export const defineCollection = (config) => config;
 export const reference = standIns.reference;
 `;
+
+// Marks a resolution of the parser's own, which its zod fallback leaves alone.
+const AS_INSTALLED = { asInstalled: true };
 
 /** The bundle's entry: the site's config, and the stand-ins it was built with. */
 const entryShim = (configPath) => `
@@ -163,17 +167,24 @@ export async function parseAstroSchemas(projectRoot) {
         {
           name: 'astro-shims',
           setup(build) {
-            // A bare 'zod' is left to resolve from the file importing it, as
-            // the site's build resolves it: the site's own (hoisted above the
-            // site or not), and Astro's for astro/zod. A site with neither
+            // 'zod' and 'astro/zod' resolve from the file importing them, as
+            // the site's build resolves them: the site's own (hoisted above
+            // the site or not), and Astro's for astro/zod. A site with neither
             // installed yet still parses, with AstroAdmin's.
+            const resolve = (specifier, resolveDir) => build.resolve(specifier, { resolveDir, kind: 'import-statement', pluginData: AS_INSTALLED });
+            const ownZod = (specifier) => resolve(specifier.replace(/^astro\//, ''), path.dirname(STAND_INS_PATH));
             const resolveZod = async (...specifiers) => {
               for (const specifier of specifiers) {
-                const found = await build.resolve(specifier, { resolveDir: projectRoot, kind: 'import-statement' });
+                const found = await resolve(specifier, projectRoot);
                 if (found.errors.length === 0) return { path: found.path };
               }
-              return build.resolve('zod', { resolveDir: path.dirname(STAND_INS_PATH), kind: 'import-statement' });
+              return ownZod('zod');
             };
+            build.onResolve({ filter: /^(?:astro\/zod|zod(?:\/.*)?)$/ }, async ({ path: specifier, resolveDir, pluginData }) => {
+              if (pluginData === AS_INSTALLED) return undefined;
+              const found = await resolve(specifier, resolveDir);
+              return found.errors.length === 0 ? found : ownZod(specifier);
+            });
             build.onResolve({ filter: /^virtual:astro-zod$/ }, () => resolveZod('astro/zod', 'zod'));
             build.onResolve({ filter: /^virtual:site-zod$/ }, () => resolveZod('zod', 'astro/zod'));
 
@@ -407,7 +418,9 @@ export async function parseAstroSchemas(projectRoot) {
  *                             It is also marked `x-astroadmin-date: true` (zod 3:
  *                             markZod3StandIns), the only thing that tells it from
  *                             a string with a date format (z.iso.date()), and
- *                             DATE_TEXT_MARKER when it takes date text as well.
+ *                             DATE_TEXT_MARKER when it takes date text as well
+ *                             (a z.preprocess() has it whatever it wraps). Each
+ *                             date node also holds its zod schema (DATE_ZOD).
  *                             The image() and reference() stand-ins are marked
  *                             here too, from their definition's keys, which
  *                             every schema derived from them keeps.
@@ -421,7 +434,10 @@ export async function parseAstroSchemas(projectRoot) {
 function toJsonSchema(zodSchema, zod4Copies) {
   if (typeof zodSchema?.toJSONSchema === 'function') {
     const registries = [...new Set(zod4Copies.map((z) => z.globalRegistry))];
-    return zodSchema.toJSONSchema({
+    // The serialiser copies its nodes as JSON text, so each is numbered here
+    // and given its zod schema afterwards.
+    const dateZods = [];
+    const jsonSchema = zodSchema.toJSONSchema({
       reused: 'inline',
       unrepresentable: 'any',
       io: 'input',
@@ -432,10 +448,10 @@ function toJsonSchema(zodSchema, zod4Copies) {
           ctx.jsonSchema[DATE_MARKER] = true;
           if (ctx.zodSchema._zod.def.coerce === true) ctx.jsonSchema[DATE_TEXT_MARKER] = true;
         }
-        // z.preprocess(fn, z.date()) is a pipe out of a transform.
-        if (ctx.zodSchema?._zod?.def?.in?._zod?.def?.type === 'transform' && ctx.jsonSchema[DATE_MARKER]) {
-          ctx.jsonSchema[DATE_TEXT_MARKER] = true;
-        }
+        // z.preprocess() is a pipe out of a transform.
+        if (ctx.zodSchema?._zod?.def?.in?._zod?.def?.type === 'transform') ctx.jsonSchema[DATE_TEXT_MARKER] = true;
+        // A wrapper's node starts as its inner one's: the outermost number wins.
+        if (isDateNode(ctx.jsonSchema)) ctx.jsonSchema[DATE_NUMBER] = dateZods.push(ctx.zodSchema) - 1;
         if (registries.length > 1) {
           for (const registry of registries) {
             const { id, ...metadata } = registry.get(ctx.zodSchema) ?? {};
@@ -450,6 +466,8 @@ function toJsonSchema(zodSchema, zod4Copies) {
         if (definition?.[REFERENCE_KEY]) ctx.jsonSchema.referenceCollection = definition[REFERENCE_KEY];
       },
     });
+    attachDateZods(jsonSchema, dateZods);
+    return jsonSchema;
   }
   // Only a .strict() object is closed (additionalProperties: false). The
   // package closes a plain z.object() too, which accepts other keys and strips
@@ -457,6 +475,18 @@ function toJsonSchema(zodSchema, zod4Copies) {
   const jsonSchema = zodToJsonSchema(zodSchema, { $refStrategy: 'none', errorMessages: true, removeAdditionalStrategy: 'strict' });
   markZod3StandIns(zodSchema, jsonSchema);
   return jsonSchema;
+}
+
+const DATE_NUMBER = 'dateZodNumber';
+
+/** Give each numbered date node its zod schema (DATE_ZOD) in place of the number. */
+function attachDateZods(node, dateZods) {
+  if (!node || typeof node !== 'object') return;
+  if (Object.hasOwn(node, DATE_NUMBER)) {
+    node[DATE_ZOD] = dateZods[node[DATE_NUMBER]];
+    delete node[DATE_NUMBER];
+  }
+  for (const child of Object.values(node)) attachDateZods(child, dateZods);
 }
 
 /**
@@ -475,8 +505,14 @@ function toJsonSchema(zodSchema, zod4Copies) {
  * is walked against the wrapper's node, which then carries the mark.
  */
 function markZod3StandIns(zodSchema, jsonNode, depth = 0) {
-  const def = zodSchema?._def;
-  if (!def || !jsonNode || typeof jsonNode !== 'object' || depth > 64) return;
+  if (!zodSchema?._def || !jsonNode || typeof jsonNode !== 'object' || depth > 64) return;
+  markZod3Node(zodSchema, jsonNode, depth);
+  // After the schemas it wraps, which may share its node: the outermost stays.
+  if (isDateNode(jsonNode)) jsonNode[DATE_ZOD] = zodSchema;
+}
+
+function markZod3Node(zodSchema, jsonNode, depth) {
+  const def = zodSchema._def;
   const next = (childSchema, childNode) => markZod3StandIns(childSchema, childNode, depth + 1);
   if (def[IMAGE_KEY] === true) {
     jsonNode[IMAGE_MARKER] = true;
@@ -533,7 +569,7 @@ function markZod3StandIns(zodSchema, jsonNode, depth = 0) {
     }
     case 'ZodEffects':
       next(def.schema, jsonNode);
-      if (def.effect?.type === 'preprocess' && jsonNode[DATE_MARKER]) jsonNode[DATE_TEXT_MARKER] = true;
+      if (def.effect?.type === 'preprocess') jsonNode[DATE_TEXT_MARKER] = true;
       return;
     case 'ZodPipeline':
       // The stored value is the pipeline's INPUT; allOf [in, out].

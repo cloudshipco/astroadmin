@@ -142,11 +142,15 @@ export const collections = {
   });
 
   await check('a site with neither astro nor zod installed is parsed with AstroAdmin\'s', async () => {
-    const site = writeConfig(path.join(tmpRoot, 'nothing-installed'), `import { defineCollection, z } from 'astro:content';
+    for (const [name, major] of [['astro:content', 4], ['zod', 4], ['astro/zod', 4], ['zod/v3', 3]]) {
+      const site = writeConfig(path.join(tmpRoot, `nothing-installed-${name.replace(/\W/g, '-')}`), `import { defineCollection } from 'astro:content';
+import { z } from '${name}';
 export const collections = { notes: defineCollection({ schema: z.object({ title: z.string() }) }) };
 `);
-    const schemas = await parseAstroSchemas(site);
-    assert.deepEqual(schemas.notes?.schema?.required, ['title'], JSON.stringify(schemas.notes));
+      const { notes } = await parseAstroSchemas(site);
+      assert.deepEqual(notes.schema.required, ['title'], `${name}: ${JSON.stringify(notes.schema)}`);
+      assert.equal(zodMajor(notes._zodSchema), major, name);
+    }
   });
 
   await check('two copies of zod 4: labels and stand-ins survive a field of one in a schema of the other', async () => {

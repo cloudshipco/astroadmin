@@ -24,9 +24,10 @@ export const IMAGE_MARKER = 'x-astroadmin-image';
 export const DATE_MARKER = 'x-astroadmin-date';
 
 /**
- * Beside DATE_MARKER: a real date that takes date TEXT too (z.coerce.date(), a
- * z.preprocess() around a z.date()). Quoted text stored there is valid and
- * stays quoted; in any other real date it is a mistake the build refuses.
+ * A schema that takes, or may take, date TEXT where a real date is wanted:
+ * z.coerce.date(), and any z.preprocess(), which can turn text into a date in
+ * whatever it wraps. Quoted text stored there may be valid and stays quoted;
+ * in any other real date it is a mistake the build refuses.
  */
 export const DATE_TEXT_MARKER = 'x-accepts-date-text';
 

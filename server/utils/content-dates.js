@@ -10,6 +10,13 @@
 
 import { DATE_MARKER, DATE_TEXT_MARKER } from '../../ui/schema-markers.js';
 
+/**
+ * On a date node of a parsed schema: the zod schema it was made from (the
+ * outermost: `z.date().nullable()`, not the z.date() inside), for asking which
+ * form of a date the site reads. A symbol, so no client is ever sent it.
+ */
+export const DATE_ZOD = Symbol('astroadmin date zod');
+
 // A YAML 1.1 timestamp as js-yaml reads it: date-only, or date and time. Seconds
 // are optional here because a datetime-local input sends none (2026-01-16T09:30).
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -119,18 +126,53 @@ export function dumpWithDateOnly(value, dump) {
 const branchesOf = (node) => node.anyOf || node.oneOf;
 
 /** Whether a node is a date: marked itself, or in one of its branches. */
-function isDateNode(node) {
+export function isDateNode(node) {
   return Boolean(node) && (node[DATE_MARKER] === true
     || [...(node.anyOf || []), ...(node.oneOf || []), ...(node.allOf || [])].some(isDateNode));
 }
 
-/** Whether a node takes a Date and no text: quoted date text there is refused. */
+/** Whether a node or one of its branches is marked as taking date text (DATE_TEXT_MARKER). */
+function takesDateText(node) {
+  return Boolean(node) && (node[DATE_TEXT_MARKER] === true || (branchesOf(node) || []).some(takesDateText));
+}
+
+/** Whether a node takes a Date and no text, as far as the JSON Schema tells. */
 function refusesDateText(node) {
-  if (!node) return false;
-  if (node[DATE_MARKER] === true) return node[DATE_TEXT_MARKER] !== true;
+  if (!node || node[DATE_TEXT_MARKER] === true) return false;
+  if (node[DATE_MARKER] === true) return true;
   if (Array.isArray(node.allOf)) return node.allOf.some(refusesDateText);
   const branches = (branchesOf(node) || []).filter((branch) => branch?.type !== 'null');
   return branches.length > 0 && branches.every(refusesDateText);
+}
+
+/**
+ * How well the site's zod reads one form of a date: 0 refused, 1 accepted but
+ * lost (null or nothing), 2 made into something else (a .catch() default), 3
+ * read as that date or kept as that text.
+ */
+function readingOf(zodSchema, form, text, date) {
+  const result = zodSchema.safeParse(form);
+  if (!result.success) return 0;
+  const { data } = result;
+  if (data === null || data === undefined) return 1;
+  return data === text || (data instanceof Date && data.getTime() === date.getTime()) ? 3 : 2;
+}
+
+/**
+ * Whether the site reads a date better unquoted (> 0) or as text (< 0), or
+ * reads both alike (0). The site's own zod answers; its JSON Schema only where
+ * there is none to ask, or it cannot answer at once (an async refinement).
+ */
+function gainOfDate(node, text, date) {
+  const zodSchema = node?.[DATE_ZOD];
+  if (zodSchema) {
+    try {
+      return readingOf(zodSchema, new Date(date), text, date) - readingOf(zodSchema, text, text, date);
+    } catch {
+      // answered by the JSON Schema
+    }
+  }
+  return refusesDateText(node) ? 1 : 0;
 }
 
 /**
@@ -145,19 +187,27 @@ function fixedValuesFit(node, value) {
   });
 }
 
+/** Whether a schema is of an object's or an array's type, as `value` is, or does not say. */
+function typeFits(node, value) {
+  return node?.type === undefined || [node.type].flat().includes(Array.isArray(value) ? 'array' : 'object');
+}
+
 /**
  * The schemas `value` (an object or an array) may be held by: unions opened,
- * branches of another type or another block left out. Each is a list of the
- * nodes that apply together (an allOf's parts).
+ * branches of another type or another block left out. Fixed values choose
+ * between branches only: an entry whose one schema refuses its `status` is
+ * still that schema's. Each is a list of the nodes that apply together (an
+ * allOf's parts).
  * @returns {Array<Array<Object>>}
  */
 function schemasHolding(node, value) {
-  if (!node || typeof node !== 'object') return [];
-  const branches = branchesOf(node);
-  if (Array.isArray(branches)) return branches.flatMap((branch) => schemasHolding(branch, value));
-  const typed = node.type === undefined ? null : [node.type].flat();
-  if (typed && !typed.includes(Array.isArray(value) ? 'array' : 'object')) return [];
-  if (isPlainObject(value) && !fixedValuesFit(node, value)) return [];
+  if (!node || typeof node !== 'object' || !typeFits(node, value)) return [];
+  if (Array.isArray(branchesOf(node))) {
+    const branches = branchesOf(node).filter((branch) => typeFits(branch, value));
+    return branches
+      .filter((branch) => branches.length === 1 || !isPlainObject(value) || fixedValuesFit(branch, value))
+      .flatMap((branch) => schemasHolding(branch, value));
+  }
   if (!Array.isArray(node.allOf)) return [[node]];
   return node.allOf.reduce(
     (combined, part) => combined.flatMap((parts) => schemasHolding(part, value).map((more) => [...parts, ...more])),
@@ -184,83 +234,78 @@ function schemasOfItem(holders, index) {
 }
 
 // ---------------------------------------------------------------------------
-// Matching a list's items with the stored ones
+// Which stored value a sent one was
 // ---------------------------------------------------------------------------
 
-// Beyond this many comparisons, items that match nothing exactly go by position.
-const MAX_ITEM_COMPARISONS = 40_000;
-
-/** Whether two items are held by the same schemas (two blocks of one type). */
-function sameKind(left, right, schemas) {
-  if (!isPlainObject(left) || !isPlainObject(right)) return true;
-  const holders = (value) => schemas.flatMap((schema) => schemasHolding(schema, value)).map((parts) => parts[parts.length - 1]);
-  const leftHolders = holders(left);
-  const rightHolders = holders(right);
-  return leftHolders.length === rightHolders.length && leftHolders.every((node, index) => node === rightHolders[index]);
-}
-
 /**
- * For each item of `next`, the stored item it is: the one it equals, else the
- * most alike of the rest, else the one at its place. An item the editor added
- * or moved must not take the type of whatever used to stand there.
- * @returns {Array<*>} `undefined` for an item with no stored one
+ * What is known of the stored value a sent one was made from.
+ * @typedef {Object} Origin
+ * @property {*} stored - the value itself, where it is certain which one it is
+ * @property {Array<*>} candidates - every stored value it may be. They may only
+ *   say how the SAME value was written, never supply one that was not sent.
  */
-function storedItemsFor(previous, next, schemas) {
-  const texts = previous.map((item) => JSON.stringify(item));
-  const nextTexts = next.map((item) => JSON.stringify(item));
-  const unused = new Set(previous.keys());
-  const matched = new Array(next.length).fill(undefined);
-  const pending = new Set(next.keys());
-  const take = (nextIndex, previousIndex) => {
-    matched[nextIndex] = previous[previousIndex];
-    unused.delete(previousIndex);
-    pending.delete(nextIndex);
-  };
-  for (const index of [...pending]) if (unused.has(index) && texts[index] === nextTexts[index]) take(index, index);
-  const byText = new Map();
-  for (const index of unused) byText.set(texts[index], [...(byText.get(texts[index]) || []), index]);
-  for (const index of [...pending]) {
-    const equal = byText.get(nextTexts[index]);
-    if (equal && equal.length > 0) take(index, equal.shift());
-  }
 
-  const likeness = [];
-  if (pending.size * unused.size <= MAX_ITEM_COMPARISONS) {
-    for (const nextIndex of pending) {
-      for (const previousIndex of unused) {
-        const [item, stored] = [next[nextIndex], previous[previousIndex]];
-        if (!sameKind(stored, item, schemas)) continue;
-        const shared = isPlainObject(item) && isPlainObject(stored)
-          ? Object.keys(item).filter((key) => hasOwn(stored, key) && JSON.stringify(stored[key]) === JSON.stringify(item[key])).length
-          : 0;
-        const score = shared + (nextIndex === previousIndex ? 0.5 : 0);
-        if (score > 0) likeness.push({ nextIndex, previousIndex, score });
-      }
-    }
-    likeness.sort((left, right) => right.score - left.score);
-  } else {
-    for (const index of pending) if (sameKind(previous[index], next[index], schemas)) likeness.push({ nextIndex: index, previousIndex: index });
-  }
-  for (const { nextIndex, previousIndex } of likeness) {
-    if (pending.has(nextIndex) && unused.has(previousIndex)) take(nextIndex, previousIndex);
-  }
-  return matched;
+const originOf = (stored) => ({ stored, candidates: stored === undefined ? [] : [stored] });
+
+/** The origin of an object's key. */
+function originOfKey({ stored, candidates }, key) {
+  const holds = (value) => isPlainObject(value) && hasOwn(value, key);
+  return {
+    stored: holds(stored) ? stored[key] : undefined,
+    candidates: candidates.filter(holds).map((value) => value[key]),
+  };
+}
+
+/**
+ * The origin of each item of `next`. A stored row it equals is the one it is,
+ * and so is the row at its place when every other row is where it was. Any
+ * other row was added, or edited while others moved or went: nothing says
+ * which stored row it is, so it may be any that is left.
+ * @returns {Array<Origin>}
+ */
+function originsOfItems({ stored, candidates }, next) {
+  const rows = candidates.filter(Array.isArray).flat();
+  const unused = new Map();
+  rows.forEach((row, index) => {
+    const text = JSON.stringify(row);
+    unused.set(text, [...(unused.get(text) || []), index]);
+  });
+  const nextTexts = next.map((item) => JSON.stringify(item));
+  const places = next.map((_, index) => {
+    const equal = unused.get(nextTexts[index]) || [];
+    return equal.includes(index) ? equal.splice(equal.indexOf(index), 1)[0] : -1;
+  });
+  nextTexts.forEach((text, index) => {
+    if (places[index] < 0) places[index] = unused.get(text)?.shift() ?? -1;
+  });
+
+  const left = [...unused.values()].flat().sort((one, other) => one - other);
+  const onlyOneChanged = Array.isArray(stored) && stored.length === next.length && left.length === 1
+    && places.every((place, index) => place === index || (place < 0 && left[0] === index));
+  return places.map((place) => {
+    if (place >= 0) return originOf(rows[place]);
+    return onlyOneChanged ? originOf(rows[left[0]]) : { stored: undefined, candidates: left.map((index) => rows[index]) };
+  });
 }
 
 // ---------------------------------------------------------------------------
 
+const isDate = (value) => value instanceof Date && !Number.isNaN(value.getTime());
+
 /**
- * `next` (the entry as the editor sent it) with its dates as Dates:
+ * `next` (the entry as the editor sent it) with its dates as Dates. The editor
+ * sends a date it left alone as stored (a Date as its ISO string) and an
+ * edited one as `2026-01-15` or an ISO string.
  *
- * - where `previous` held a Date (an unquoted YAML timestamp), the string the
- *   editor made from it becomes one again. The same instant, or the same day
- *   sent from a date input, is the stored Date itself, so it compares equal
- *   and keeps its original text;
- * - where `previous` held date text (quoted), it stays text: the site's
- *   z.coerce.date() takes it. Only where every schema refuses text (an older
- *   release quoted the dates it wrote) is a CHANGED value a Date;
- * - anywhere else, a string becomes a Date only if every schema that may hold
- *   it there is a date.
+ * - The same instant as a stored Date it may be is that Date, so it compares
+ *   equal and keeps its original text.
+ * - Changed where a Date was stored (an unquoted YAML timestamp), it is a Date
+ *   again, unless the site reads it better as text.
+ * - Changed where date text was stored (quoted), it stays text: the site's
+ *   z.coerce.date() takes it. Only where the site is sure to read it better as
+ *   a Date (an older release quoted the dates it wrote) is it one.
+ * - Anywhere else it is a Date only if every schema that may hold it there is a
+ *   date, and none reads it better as text.
  *
  * @param {*} previous - the stored value
  * @param {*} next
@@ -268,30 +313,37 @@ function storedItemsFor(previous, next, schemas) {
  *   may hold the value; empty when unknown, and then nothing new is converted
  */
 export function datesAsStored(previous, next, schemas = []) {
-  if (Array.isArray(next)) {
+  return withDates(originOf(previous), next, schemas, false);
+}
+
+/** @param {boolean} prepared - whether a z.preprocess() around it may turn date text into a Date */
+function withDates(origin, next, schemas, prepared) {
+  if (Array.isArray(next) || isPlainObject(next)) {
     const holders = schemas.flatMap((schema) => schemasHolding(schema, next));
-    const itemSchemas = next.map((_, index) => schemasOfItem(holders, index));
-    const stored = Array.isArray(previous) ? storedItemsFor(previous, next, itemSchemas[0] || []) : [];
-    return next.map((item, index) => datesAsStored(stored[index], item, itemSchemas[index]));
-  }
-  if (isPlainObject(next)) {
-    const holders = schemas.flatMap((schema) => schemasHolding(schema, next));
+    const preparedHere = prepared || schemas.some(takesDateText);
+    if (Array.isArray(next)) {
+      const origins = originsOfItems(origin, next);
+      return next.map((item, index) => withDates(origins[index], item, schemasOfItem(holders, index), preparedHere));
+    }
     const restored = {};
     for (const [key, value] of Object.entries(next)) {
-      const storedValue = isPlainObject(previous) && hasOwn(previous, key) ? previous[key] : undefined;
-      setOwn(restored, key, datesAsStored(storedValue, value, schemasOfKey(holders, key)));
+      setOwn(restored, key, withDates(originOfKey(origin, key), value, schemasOfKey(holders, key), preparedHere));
     }
     return restored;
   }
   if (typeof next !== 'string') return next;
-  if (previous instanceof Date && !Number.isNaN(previous.getTime())) {
-    const iso = previous.toISOString();
-    if (next === iso || (DATE_ONLY.test(next) && next === iso.slice(0, 10))) return previous;
-    return dateFromText(next) ?? next;
+  const { stored, candidates } = origin;
+  if (stored === next) return next;
+  const sameInstant = candidates.find((candidate) => isDate(candidate) && candidate.toISOString() === next);
+  if (sameInstant) return sameInstant;
+
+  const date = dateFromText(next);
+  if (!date) return next;
+  const gains = schemas.map((schema) => gainOfDate(schema, next, date));
+  if (isDate(stored)) return gains.length > 0 && gains.every((gain) => gain < 0) ? next : date;
+  if (gains.length === 0) return next;
+  if ((typeof stored === 'string' && dateFromText(stored)) || candidates.includes(next)) {
+    return !prepared && gains.every((gain) => gain > 0) ? date : next;
   }
-  if (typeof previous === 'string' && dateFromText(previous)) {
-    const repair = next !== previous && schemas.length > 0 && schemas.every(refusesDateText);
-    return repair ? dateFromText(next) ?? next : next;
-  }
-  return schemas.length > 0 && schemas.every(isDateNode) ? dateFromText(next) ?? next : next;
+  return schemas.every(isDateNode) && gains.every((gain) => gain >= 0) ? date : next;
 }
