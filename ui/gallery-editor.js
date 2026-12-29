@@ -182,6 +182,9 @@ function renderImages() {
   const modal = document.getElementById('galleryEditorModal');
   const list = modal.querySelector('[data-list]');
   const empty = modal.querySelector('[data-empty]');
+  // The rows are redrawn, so a drag under way has lost its row
+  draggedItem = null;
+  dropPosition = null;
 
   if (currentImages.length === 0) {
     list.innerHTML = '';

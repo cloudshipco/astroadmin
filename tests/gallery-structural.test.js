@@ -162,4 +162,30 @@ await check('a NEWLY added image is still cleaned: its empty alt is left out, no
   assert.deepEqual(gallery[1], { src: '/images/a.png' }, `the new image's empty alt is cleaned (${JSON.stringify(gallery[1])})`);
 });
 
+await check('a drag in the gallery editor moves an image; one whose image was removed meanwhile moves nothing', async () => {
+  const image = (name) => ({ src: `/images/${name}.png`, alt: name });
+  const form = renderBound({ title: 'T', gallery: [image('a'), image('b'), image('c')] });
+  click(form.querySelector('[data-edit-gallery]'));
+  await settle();
+  const galleryModal = document.getElementById('galleryEditorModal');
+  const fire = (index, name, clientY = 1) => {
+    const event = Object.assign(new window.Event(name, { bubbles: true, cancelable: true }), { dataTransfer: { setData() {} }, clientY });
+    galleryModal.querySelectorAll('.gallery-editor-item')[index].dispatchEvent(event);
+  };
+  fire(0, 'dragstart');
+  fire(1, 'dragover');
+  click(galleryModal.querySelector('[data-remove="0"]'));
+  fire(1, 'drop');
+  // Control: the same drag with nothing removed.
+  const names = () => [...galleryModal.querySelectorAll('.gallery-editor-item-alt')].map((element) => element.textContent);
+  assert.deepEqual(names(), ['b', 'c'], 'nothing moved');
+  fire(0, 'dragstart');
+  fire(1, 'dragover');
+  fire(1, 'drop');
+  assert.deepEqual(names(), ['c', 'b'], 'control: a whole drag moves');
+  click(galleryModal.querySelector('[data-save]'));
+  await settle();
+  assert.deepEqual(extractFormData(form, schema).gallery, [image('c'), image('b')]);
+});
+
 finish();

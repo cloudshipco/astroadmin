@@ -37,7 +37,7 @@ function jsonAttr(value) {
 export function generateForm(schema, data = {}) {
   // Handle top-level array schemas (e.g., z.array(z.object({...})))
   // These are collections where the entire file is an array of items
-  if (schema.type === 'array' && schema.items) {
+  if (isTopLevelList(schema)) {
     return generateTopLevelArrayForm(schema, data);
   }
 
@@ -141,12 +141,12 @@ const builtinAltKeys = (name) => [`${name}Alt`, `${name}_alt`];
 
 /**
  * The key an image picker's own alt box shows and saves: the one that holds
- * text. Read from `<name>_alt` but saved as `<name>Alt`, the text was lost by
- * any save, and moving it would leave the site's template without it.
+ * text, else one that is stored empty. Saved under the other name, the text
+ * would never reach the site's template, which reads the key the entry has.
  */
 function builtinAltKey(name, data) {
   const keys = builtinAltKeys(name);
-  return keys.find((key) => data?.[key]) ?? keys[0];
+  return keys.find((key) => data?.[key]) ?? keys.find((key) => Object.hasOwn(data ?? {}, key)) ?? keys[0];
 }
 
 /**
@@ -178,6 +178,23 @@ function clearedAltKeys(properties, stored, data, rendered) {
  */
 export const TOP_LEVEL_LIST_KEY = 'items';
 
+/** Whether a collection's entries are lists: its whole schema is a list of something. */
+function isTopLevelList(schema) {
+  return schema?.type === 'array' && Boolean(schema.items);
+}
+
+/**
+ * Whether a stored entry is of the kind its form saves: a list for a list
+ * schema, an object with keys for any other. The form of a string, or of a
+ * list no schema describes, has nothing of the entry in it, and saving it
+ * would write `{}` or `{"items": []}` over the entry.
+ * @param {object} schema - the collection's JSON Schema
+ * @param {*} data - the entry as stored
+ */
+export function formHoldsEntry(schema, data) {
+  return isTopLevelList(schema) ? Array.isArray(data) : isObject(data);
+}
+
 /**
  * Whether a top-level list is edited inline, as the same list would be as a
  * field: any list whose items are not objects (strings, numbers, booleans,
@@ -187,7 +204,7 @@ export const TOP_LEVEL_LIST_KEY = 'items';
  * @param {object} schema - the collection's JSON Schema
  */
 function isInlineTopLevelList(schema) {
-  if (schema?.type !== 'array' || !schema.items) return false;
+  if (!isTopLevelList(schema)) return false;
   return unwrapNullable(schema.items).type !== 'object';
 }
 
@@ -2840,106 +2857,17 @@ function setupBlockHandlers(formElement, onBlockChange) {
     }
   });
 
-  // Drag and drop for reordering blocks
-  let draggedBlock = null;
-  let dropIndicator = null;
-  let dropTarget = null;
-  let dropPosition = null; // 'before' or 'after'
-
-  // Create drop indicator element
-  function getDropIndicator() {
-    if (!dropIndicator) {
-      dropIndicator = document.createElement('div');
-      dropIndicator.className = 'block-drop-indicator';
-    }
-    return dropIndicator;
-  }
-
-  function removeDropIndicator() {
-    if (dropIndicator && dropIndicator.parentNode) {
-      dropIndicator.parentNode.removeChild(dropIndicator);
-    }
-    dropTarget = null;
-    dropPosition = null;
-  }
-
-  formElement.addEventListener('dragstart', (e) => {
-    const blockItem = e.target.closest('.block-item');
-    if (blockItem) {
-      draggedBlock = blockItem;
-      blockItem.classList.add('dragging');
-      e.dataTransfer.effectAllowed = 'move';
-    }
-  });
-
-  formElement.addEventListener('dragend', (e) => {
-    if (draggedBlock) {
-      draggedBlock.classList.remove('dragging');
-      draggedBlock = null;
-      removeDropIndicator();
-    }
-  });
-
-  formElement.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    const blockItem = e.target.closest('.block-item');
-    const blocksList = e.target.closest('.blocks-list');
-
-    if (!draggedBlock || !blocksList) return;
-
-    e.dataTransfer.dropEffect = 'move';
-    const indicator = getDropIndicator();
-
-    if (blockItem && blockItem !== draggedBlock) {
-      // Determine if cursor is in top or bottom half of block
-      const rect = blockItem.getBoundingClientRect();
-      const midpoint = rect.top + rect.height / 2;
-      const isAbove = e.clientY < midpoint;
-
-      dropTarget = blockItem;
-      dropPosition = isAbove ? 'before' : 'after';
-
-      // Position the indicator
-      if (isAbove) {
-        blockItem.parentNode.insertBefore(indicator, blockItem);
-      } else {
-        blockItem.parentNode.insertBefore(indicator, blockItem.nextSibling);
-      }
-    } else if (!blockItem && blocksList) {
-      // Cursor is in the blocks list but not on a block - show at end
-      const blocks = blocksList.querySelectorAll('.block-item');
-      const lastBlock = blocks[blocks.length - 1];
-      if (lastBlock && lastBlock !== draggedBlock) {
-        dropTarget = lastBlock;
-        dropPosition = 'after';
-        blocksList.appendChild(indicator);
-      }
-    }
-  });
-
-  formElement.addEventListener('dragleave', (e) => {
-    // Only remove indicator if leaving the blocks list entirely
-    const blocksList = e.target.closest('.blocks-list');
-    if (!blocksList || !blocksList.contains(e.relatedTarget)) {
-      removeDropIndicator();
-    }
-  });
-
-  formElement.addEventListener('drop', (e) => {
-    e.preventDefault();
-
-    if (draggedBlock && dropTarget && dropPosition) {
-      if (dropPosition === 'before') {
-        dropTarget.parentNode.insertBefore(draggedBlock, dropTarget);
-      } else {
-        dropTarget.parentNode.insertBefore(draggedBlock, dropTarget.nextSibling);
-      }
-
+  // Drag to reorder blocks: a line shows where the block will land.
+  const dropIndicator = document.createElement('div');
+  dropIndicator.className = 'block-drop-indicator';
+  setupRowDrag(formElement, {
+    rowSelector: '.block-item',
+    mark: (block, position) => block.insertAdjacentElement(position === 'before' ? 'beforebegin' : 'afterend', dropIndicator),
+    unmark: () => dropIndicator.remove(),
+    onMove: () => {
       reindexBlocks(formElement);
       if (onBlockChange) onBlockChange();
-    }
-
-    removeDropIndicator();
+    },
   });
 
   // Update block preview text when preview fields change
@@ -3046,7 +2974,9 @@ function setupArrayHandlers(formElement, onBlockChange) {
     const items = readCards(hiddenInput);
     const item = items[index];
 
-    if (!item) return;
+    // A stored string or number has no fields to edit, and Done would write an
+    // object over it. It can still be deleted.
+    if (!isObject(item)) return;
 
     // Dynamic import
     const { openSingleItemEditor } = await import('./array-editor.js');
@@ -3102,13 +3032,19 @@ function setupArrayHandlers(formElement, onBlockChange) {
     }, { isNew: true });
   });
 
-  // Initialize sortable for array cards (features, stats, etc.)
-  initSortableCards(formElement, {
-    cardSelector: '.array-card',
-    containerSelector: '[data-array-cards]',
-    onReorder: (container, fromIndex, toIndex) => {
+  // Drag to reorder cards (features, stats, etc.). The dashboard saves at once
+  // on `cards-reordered`, so onBlockChange (a debounced save) is not called too.
+  const cardMoved = () => formElement.dispatchEvent(new CustomEvent('cards-reordered', { bubbles: true }));
+  const cardMarks = {
+    mark: (card, position) => card.classList.add(`drop-${position}`),
+    unmark: (list) => [...list.children].forEach((card) => card.classList.remove('drop-before', 'drop-after')),
+  };
+  setupRowDrag(formElement, {
+    ...cardMarks,
+    rowSelector: '.array-card',
+    onMove: (list, fromIndex, toIndex) => {
       // Update JSON data in hidden input
-      const hiddenInput = container.parentElement?.querySelector('[data-array-data]');
+      const hiddenInput = list.parentElement?.querySelector('[data-array-data]');
       if (hiddenInput) {
         const items = readCards(hiddenInput);
         const [moved] = items.splice(fromIndex, 1);
@@ -3117,151 +3053,121 @@ function setupArrayHandlers(formElement, onBlockChange) {
       }
       // The cards were moved, not redrawn: point each one's Edit and Delete
       // at its new place, or they act on the card that used to be there.
-      container.querySelectorAll('.array-card').forEach((card, index) => {
+      directItems(list, 'array-card').forEach((card, index) => {
+        card.dataset.index = index;
         card.querySelectorAll('[data-edit-card]').forEach((button) => { button.dataset.editCard = index; });
         card.querySelectorAll('[data-delete-card]').forEach((button) => { button.dataset.deleteCard = index; });
       });
+      cardMoved();
     },
-    onChange: onBlockChange
   });
 
-  // Initialize sortable for reference cards (testimonials, etc.)
-  initSortableCards(formElement, {
-    cardSelector: '.reference-card',
-    containerSelector: '[data-reference-cards]',
-    onReorder: (container) => {
-      // Update hidden input names with new indices
-      const referenceField = container.closest('.reference-field');
-      const fieldPath = referenceField?.dataset.field;
-      if (fieldPath) {
-        const cards = container.querySelectorAll('.reference-card');
-        cards.forEach((card, index) => {
-          const input = card.querySelector('input[type="hidden"]');
-          if (input) {
-            input.name = `${fieldPath}[${index}]`;
-          }
-        });
-      }
+  // Drag to reorder reference cards (testimonials, etc.)
+  setupRowDrag(formElement, {
+    ...cardMarks,
+    rowSelector: '.reference-card',
+    onMove: (list) => {
+      const fieldPath = list.closest('.reference-field')?.dataset.field;
+      if (fieldPath) reindexItems(directItems(list, 'reference-card'), fieldPath);
+      cardMoved();
     },
-    onChange: onBlockChange
   });
 }
 
 /**
- * Reusable sortable cards initialization
- * Uses DOM manipulation for reliable drag-and-drop reordering
+ * Drag to reorder the rows of a list (blocks, cards, references), the one
+ * implementation for all of them.
+ *
+ * A row moves only within the list it was picked up from. In another list it
+ * would carry the wrong schema and path, and what was stored for one row was
+ * saved on the other. Only a drag of the row itself counts, not of something
+ * inside it (a card in a block, an image), and nothing moves when the row or
+ * the one it is dropped beside has been deleted or redrawn since.
+ *
+ * @param {HTMLElement} formElement
+ * @param {object} options
+ * @param {string} options.rowSelector - a row; its parent element is its list
+ * @param {(row: HTMLElement, position: 'before'|'after') => void} options.mark -
+ *   show that the dragged row would land there
+ * @param {(list: HTMLElement) => void} options.unmark - take that away
+ * @param {(list: HTMLElement, fromIndex: number, toIndex: number) => void} options.onMove -
+ *   called once the row is in its new place
  */
-function initSortableCards(formElement, options) {
-  const { cardSelector, containerSelector, onReorder, onChange } = options;
-
-  let draggedCard = null;
-  let dropTarget = null;
-  let dropPosition = null;
+function setupRowDrag(formElement, { rowSelector, mark, unmark, onMove }) {
+  /** @type {?{row: HTMLElement, list: HTMLElement, target: ?HTMLElement, position: ?string}} */
+  let drag = null;
+  const rowsOf = (list) => [...list.children].filter((child) => child.matches(rowSelector));
+  const clearTarget = () => {
+    unmark(drag.list);
+    drag.target = null;
+  };
+  const endDrag = () => {
+    if (!drag) return;
+    clearTarget();
+    drag.row.classList.remove('dragging');
+    drag = null;
+  };
 
   formElement.addEventListener('dragstart', (e) => {
-    const card = e.target.closest(cardSelector);
-    if (!card) return;
-
-    draggedCard = card;
-    card.classList.add('dragging');
+    endDrag(); // one whose row was removed never told the form it ended
+    if (!e.target.matches?.(rowSelector)) return;
+    drag = { row: e.target, list: e.target.parentElement, target: null, position: null };
+    drag.row.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
   });
 
-  formElement.addEventListener('dragend', (e) => {
-    const card = e.target.closest(cardSelector);
-    if (card) {
-      card.classList.remove('dragging');
-    }
-
-    // Clean up all drop indicators
-    formElement.querySelectorAll(cardSelector).forEach(c => {
-      c.classList.remove('drop-before', 'drop-after', 'dragging');
-    });
-
-    draggedCard = null;
-    dropTarget = null;
-    dropPosition = null;
-  });
+  formElement.addEventListener('dragend', endDrag);
 
   formElement.addEventListener('dragover', (e) => {
-    const card = e.target.closest(cardSelector);
-    const container = e.target.closest(containerSelector);
-
-    if (!draggedCard || !container) return;
-
-    // Make sure we're in the same container
-    if (draggedCard.closest(containerSelector) !== container) return;
-
-    if (card && !card.classList.contains('dragging')) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-
-      // Remove existing indicators in this container
-      container.querySelectorAll(cardSelector).forEach(c => {
-        c.classList.remove('drop-before', 'drop-after');
-      });
-
-      // Determine drop position based on cursor location
-      const rect = card.getBoundingClientRect();
-      const midY = rect.top + rect.height / 2;
-      dropPosition = e.clientY < midY ? 'before' : 'after';
-      dropTarget = card;
-
-      card.classList.add(dropPosition === 'before' ? 'drop-before' : 'drop-after');
+    e.preventDefault();
+    if (!drag) return;
+    const { row, list } = drag;
+    if (!list.contains(e.target)) {
+      e.dataTransfer.dropEffect = 'none';
+      clearTarget();
+      return;
     }
+    e.dataTransfer.dropEffect = 'move';
+    const rows = rowsOf(list);
+    let target = rows.find((candidate) => candidate.contains(e.target));
+    let position = 'after';
+    if (target) {
+      const box = target.getBoundingClientRect();
+      if (e.clientY < box.top + box.height / 2) position = 'before';
+    } else {
+      // Between two rows the last choice stands; with none yet, the end.
+      if (drag.target) return;
+      target = rows.at(-1);
+    }
+    if (!target || target === row) return;
+    if (target === drag.target && position === drag.position) return;
+    clearTarget();
+    drag.target = target;
+    drag.position = position;
+    mark(target, position);
+  });
+
+  formElement.addEventListener('dragleave', (e) => {
+    if (drag && !drag.list.contains(e.relatedTarget)) clearTarget();
   });
 
   formElement.addEventListener('drop', (e) => {
-    if (!draggedCard || !dropTarget || !dropPosition) return;
-
     e.preventDefault();
-    e.stopPropagation();
-
-    const container = draggedCard.closest(containerSelector);
-    if (!container) return;
-
-    const cardToMove = draggedCard;
-    const targetCard = dropTarget;
-    const position = dropPosition;
-    const fromIndex = parseInt(cardToMove.dataset.index, 10);
-    let toIndex = parseInt(targetCard.dataset.index, 10);
-
-    // Cleanup state immediately
-    draggedCard = null;
-    dropTarget = null;
-    dropPosition = null;
-    targetCard.classList.remove('drop-before', 'drop-after');
-    cardToMove.classList.remove('dragging');
-
-    // Calculate actual target index
+    if (!drag) return;
+    const { row, list, target, position } = drag;
+    // Asked before endDrag takes the mark away: a drop on the line lands on it.
+    const onItsList = formElement.contains(list) && list.contains(e.target);
+    endDrag();
+    if (!onItsList) return;
+    const rows = rowsOf(list);
+    const fromIndex = rows.indexOf(row);
+    let toIndex = rows.indexOf(target);
+    if (fromIndex === -1 || toIndex === -1) return;
     if (position === 'after') toIndex += 1;
     if (fromIndex < toIndex) toIndex -= 1;
-
-    // Only proceed if position changed
     if (fromIndex === toIndex) return;
-
-    // Move the DOM element
-    if (position === 'before') {
-      container.insertBefore(cardToMove, targetCard);
-    } else {
-      container.insertBefore(cardToMove, targetCard.nextSibling);
-    }
-
-    // Reindex all cards
-    const cards = container.querySelectorAll(cardSelector);
-    cards.forEach((card, newIndex) => {
-      card.dataset.index = newIndex;
-    });
-
-    // Call reorder callback for type-specific logic
-    if (onReorder) {
-      onReorder(container, fromIndex, toIndex);
-    }
-
-    // Dispatch event for the immediate save (the dashboard's cards-reordered
-    // handler persists the reorder). Do NOT also call onChange() — that would
-    // schedule a second debounced save behind the immediate one.
-    formElement.dispatchEvent(new CustomEvent('cards-reordered', { bubbles: true }));
+    target.insertAdjacentElement(position === 'before' ? 'beforebegin' : 'afterend', row);
+    onMove(list, fromIndex, toIndex);
   });
 }
 

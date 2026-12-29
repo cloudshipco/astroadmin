@@ -9,12 +9,22 @@
  *   - number-like keys (`'2024'`) are saved as an object's keys, not a list;
  *   - a new page starts a z.boolean().default(true) ticked and saves true;
  *   - in a single-entry collection the default language has no Delete, and a
- *     translation of it has one that works.
+ *     translation of it has one that works;
+ *   - an <image>_alt stored empty is filled under its own key;
+ *   - a file() entry has no language tabs, is saved, deleted, previewed and
+ *     linked as one entry even after a French page was open, and that page's
+ *     collection still opens in French afterwards;
+ *   - Ctrl+S on an untouched entry leaves its file byte for byte, for each kind
+ *     of file, and sends nothing for an entry no form can hold (a string, a
+ *     list no schema describes), which is shown read-only;
+ *   - a block, card or reference dragged with the mouse onto a sibling list
+ *     stays where it was, on the page and in the item modal, and one dragged
+ *     within its list moves with its own keys.
  *
  * Runs createServer() in this process (no git, no Astro preview).
  * CHROMIUM_PATH picks the browser, else a downloaded Playwright headless shell.
  *
- *   bun tests/stored-keys-browser.test.js     (~20 s)
+ *   bun tests/stored-keys-browser.test.js     (~35 s)
  */
 
 import assert from 'node:assert';
@@ -42,11 +52,22 @@ function writeProjectFile(relativePath, content) {
 fs.symlinkSync(path.join(repoRoot, 'node_modules'), filePath('node_modules'), 'dir');
 writeProjectFile('package.json', JSON.stringify({ type: 'module' }));
 writeProjectFile('astroadmin.config.js',
-  "export default { i18n: { enabled: true, defaultLocale: 'en', locales: ['en', 'fr'] }, singletons: ['about'] };\n");
-writeProjectFile('src/content.config.ts', `import { defineCollection, z } from 'astro:content';
-import { glob } from 'astro/loaders';
+  "export default { i18n: { enabled: true, defaultLocale: 'en', locales: ['en', 'fr'] }, singletons: ['about'], publicUrl: 'https://example.com', preview: { url: 'http://127.0.0.1:9', routes: { news: '/news/{slug}' } } };\n");
+writeProjectFile('src/content.config.ts', `import { defineCollection, reference, z } from 'astro:content';
+import { file, glob } from 'astro/loaders';
 const collection = (name, schema) => defineCollection({ loader: glob({ pattern: '**/*.md', base: './src/content/' + name }), schema: z.object(schema) });
+const strips = z.array(z.discriminatedUnion('type', [z.object({ type: z.literal('hero'), heading: z.string() })]));
+const people = z.array(z.object({ name: z.string(), detail: z.object({ tone: z.string() }) }));
+const pairs = { left: strips, right: strips, leftCards: people, rightCards: people, leftPages: z.array(reference('about')), rightPages: z.array(reference('about')) };
+const folder = (name, schema) => defineCollection({ loader: glob({ pattern: '**/*.{md,json}', base: './src/content/' + name }), ...(schema ? { schema } : {}) });
 export const collections = {
+  news: defineCollection({ loader: file('src/data/news.json'), schema: z.object({ title: z.string() }) }),
+  team: defineCollection({ loader: file('src/data/team.json'), schema: z.object({ id: z.string(), title: z.string() }) }),
+  labels: defineCollection({ loader: file('src/data/labels.json') }),
+  sides: folder('sides', z.object({ title: z.string(), ...pairs, sections: z.array(z.object({ name: z.string(), ...pairs })) })),
+  loose: folder('loose'),
+  lists: folder('lists', z.array(z.object({ name: z.string(), detail: z.object({ tone: z.string() }) }))),
+  words: folder('words', z.array(z.string())),
   about: collection('about', { title: z.string() }),
   pages: collection('pages', {
     title: z.string(),
@@ -92,6 +113,41 @@ Body.
 writeProjectFile('src/content/pages/home.en.md', HOME);
 writeProjectFile('src/content/about/index.en.md', '---\ntitle: About\n---\n');
 writeProjectFile('src/content/about/index.fr.md', '---\ntitle: A propos\n---\n');
+
+const NEWS = '{\n  "first": { "title": "Hello" },\n  "second": { "title": "Goodbye" }\n}\n';
+const LABELS = '{ "word": "Hello", "list": ["news", "reviews"], "nothing": null, "named": { "a": 1, "b": [null] } }\n';
+// Every kind of file an entry can be: [collection/slug, file, text].
+const UNTOUCHED = [
+  ['pages/plain', 'src/content/pages/plain.en.md', "---\nheroImage_alt:   ''\ntitle: 'Plain'  # a note\nextra: {a: 1}\n---\n\nBody.\n\n"],
+  ['loose/data', 'src/content/loose/data.en.json', '{\n  "title": "Loose",\n  "list": ["b", "a"],\n  "none": null\n}\n'],
+  ['lists/names', 'src/content/lists/names.en.json', '[ {"detail": {"tone": "calm", "x": 1}, "name": "N"} ]\n'],
+  ['words/few', 'src/content/words/few.en.json', '["one",   "two"]\n'],
+  ['news/first', 'src/data/news.json', NEWS],
+  ['team/ann', 'src/data/team.json', '[\n  { "title": "Ann", "id": "ann", "extra": [1,2] },\n  { "id": "bo", "title": "Bo" }\n]\n'],
+  ['labels/named', 'src/data/labels.json', LABELS],
+];
+for (const [, file, text] of UNTOUCHED) writeProjectFile(file, text);
+const UNHELD = [
+  ['labels/word', 'src/data/labels.json', LABELS, 'Hello'],
+  ['labels/list', 'src/data/labels.json', LABELS, ['news', 'reviews']],
+  ['labels/nothing', 'src/data/labels.json', LABELS, null],
+  ['loose/list', 'src/content/loose/list.en.json', '["b",  "a"]', ['b', 'a']],
+  ['lists/object', 'src/content/lists/object.en.json', '{"name":  "N"}', { name: 'N' }],
+];
+for (const [, file, text] of UNHELD) writeProjectFile(file, text);
+
+const hero = (heading, owner) => ({ type: 'hero', heading, owner });
+const person = (name, owner) => ({ name, detail: { tone: name }, owner });
+const SIDES = {
+  left: [hero('one', 1), hero('two', 2)],
+  right: [hero('three', 3)],
+  leftCards: [person('a', 1), person('b', 2)],
+  rightCards: [person('c', 3)],
+  leftPages: ['p1', 'p2'],
+  rightPages: ['p3'],
+};
+const SIDES_ENTRY = { title: 'Sides', ...SIDES, sections: [{ name: 'S', ...SIDES }] };
+writeProjectFile('src/content/sides/both.en.json', JSON.stringify(SIDES_ENTRY));
 
 const { check, finish } = createChecker();
 
@@ -193,6 +249,157 @@ try {
     await open('about', 'index');
     assert.equal(await deleteButton.isVisible(), false);
     assert.equal(fs.existsSync(filePath('src/content/about/index.en.md')), true);
+  });
+
+  await check('an alt text stored empty is filled under the key it has', async () => {
+    const [, file, text] = UNTOUCHED[0];
+    await open('pages', 'plain');
+    await control('heroImage_alt').fill('Dusk');
+    await waitForText(file, text.replace("  ''", 'Dusk'));
+    writeProjectFile(file, text);
+  });
+
+  const previews = [];
+  page.on('request', (request) => { if (request.url().startsWith('http://127.0.0.1:9/')) previews.push(new URL(request.url()).pathname); });
+  const tabs = () => page.locator('.locale-tab:visible').allTextContents().then((names) => names.map((name) => name.trim().slice(0, 2)));
+  const pick = async (value, title) => {
+    await page.selectOption('#pageSelector', value, { force: true });
+    await page.waitForFunction((expected) => document.getElementById('editorTitle').textContent.includes(expected), title);
+    await page.locator('#contentForm').waitFor();
+  };
+  await check('a file() entry has no languages: saved, previewed, linked and deleted as one entry', async () => {
+    await open('pages', 'home');
+    assert.deepEqual(await tabs(), ['EN', 'FR'], 'control: a glob() page has its tabs');
+    await page.locator('.locale-tab', { hasText: /fr/i }).click();
+    await page.waitForFunction(() => document.getElementById('editorTitle').textContent.includes('(FR)'));
+    assert.match(await page.getAttribute('#viewLiveBtn', 'href'), /\/fr\/?$/);
+    previews.length = 0;
+    await pick('news/first', 'Hello');
+    assert.deepEqual(await tabs(), []);
+    assert.equal(await page.textContent('#editorTitle'), 'Editing: Hello');
+    assert.equal(await page.getAttribute('#viewLiveBtn', 'href'), 'https://example.com/news/first');
+    for (let attempt = 0; attempt < 40 && previews.length === 0; attempt++) await page.waitForTimeout(50);
+    assert.deepEqual([...new Set(previews)], ['/news/first']);
+    await control('title').fill('Hi');
+    await waitForText('src/data/news.json', NEWS.replace('"Hello"', '"Hi"').replace('{ "title": "Hi" }', '{\n    "title": "Hi"\n  }'));
+
+    // A new entry of it, straight from a page with tabs, has none either.
+    await pick('pages/home', 'home');
+    assert.deepEqual(await tabs(), ['EN', 'FR'], 'control: back on a page');
+    assert.match(await page.textContent('#editorTitle'), /\(FR\)$/, 'the language chosen before is kept');
+    await page.locator('.entry-picker-button').click();
+    await page.fill('.entry-picker-search', 'new:news');
+    await page.locator('.entry-picker-row.is-new').click();
+    await page.fill('#newItemSlug', 'third');
+    await page.click('#newItemCreateBtn');
+    await page.waitForFunction(() => document.querySelector('#editorForm [name="title"]')?.value === '');
+    assert.deepEqual(await tabs(), []);
+    await control('title').fill('Third');
+    for (let attempt = 0; attempt < 60 && !fs.readFileSync(filePath('src/data/news.json'), 'utf8').includes('Third'); attempt++) await page.waitForTimeout(100);
+    await page.waitForFunction(() => /^Editing/.test(document.getElementById('editorTitle').textContent));
+    assert.deepEqual(await tabs(), []);
+
+    await pick('news/first', 'H');
+    const asked = page.waitForEvent('dialog');
+    await page.click('#deleteEntryBtn');
+    const question = (await asked).message();
+    assert.match(question, /delete "first" from news\?/);
+    assert.doesNotMatch(question, /translation/);
+    for (let attempt = 0; attempt < 60 && 'first' in JSON.parse(fs.readFileSync(filePath('src/data/news.json'), 'utf8')); attempt++) await page.waitForTimeout(100);
+    assert.deepEqual(JSON.parse(fs.readFileSync(filePath('src/data/news.json'), 'utf8')), { second: { title: 'Goodbye' }, third: { title: 'Third' } });
+    assert.equal(fs.existsSync(filePath('src/content/pages/home.en.md')), true);
+    writeProjectFile('src/data/news.json', NEWS);
+  });
+
+  const posts = [];
+  page.on('request', (request) => { if (request.method() === 'POST' && request.url().includes('/api/content/')) posts.push(request.url()); });
+  await check('Ctrl+S on an untouched entry leaves every kind of file byte for byte', async () => {
+    for (const [entry, file, text] of UNTOUCHED) {
+      await page.goto(`${base}/dashboard/${entry}`);
+      await page.locator('#contentForm').waitFor({ state: 'attached' }); // no schema: no fields
+      const saved = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes('/api/content/'));
+      await page.keyboard.press('Control+s');
+      assert.equal((await saved).status(), 200, entry);
+      assert.equal(JSON.stringify(fs.readFileSync(filePath(file), 'utf8')), JSON.stringify(text), entry);
+    }
+  });
+  await check('an entry no form can hold is shown read-only, and nothing saves over it', async () => {
+    for (const [entry, file, text, stored] of UNHELD) {
+      await page.goto(`${base}/dashboard/${entry}`);
+      const shown = page.locator('#editorForm textarea[readonly]');
+      await shown.waitFor();
+      assert.deepEqual(JSON.parse(await shown.inputValue()), stored);
+      assert.match(await page.textContent('#editorForm'), /cannot be edited here/);
+      posts.length = 0;
+      await page.keyboard.press('Control+s');
+      await shown.click();
+      await page.keyboard.type('x');
+      await page.waitForTimeout(1300); // past the autosave
+      await page.goto(`${base}/dashboard/about/index`); // leaving
+      await control('title').waitFor();
+      assert.deepEqual(posts, [], entry);
+      assert.equal(fs.readFileSync(filePath(file), 'utf8'), text, entry);
+    }
+  });
+
+  /**
+   * Drag with the mouse, in steps, as a person does: the browser sends the drag
+   * events. Dropped just inside the target's top or bottom edge.
+   */
+  const mouseDrag = async (source, target, edge) => {
+    await source.scrollIntoViewIfNeeded();
+    const from = await source.boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2 + 6, { steps: 2 });
+    const to = await target.boundingBox();
+    const y = edge === 'top' ? to.y + 4 : to.y + to.height - 4;
+    await page.mouse.move(to.x + to.width / 2, y, { steps: 6 });
+    // The drop line moves what is under a still pointer: a real drag goes on
+    // reporting where it is, Playwright's only when it moves.
+    for (let step = 1; step <= 4; step++) await page.mouse.move(to.x + to.width / 2 + step, y);
+    await page.mouse.up();
+  };
+  const KINDS = [
+    ['left', 'right', '.block-item', '.block-drag-handle'],
+    ['leftCards', 'rightCards', '.array-card', '.array-card-handle'],
+    ['leftPages', 'rightPages', '.reference-card', '.reference-card-handle'],
+  ];
+  const dragEach = async (root, target) => {
+    for (const [left, right, row, handle] of KINDS) {
+      const list = (field) => root.locator(`[data-field="${field}"] ${row}`);
+      const drop = target === 'sibling' ? list(right).first() : list(left).first();
+      await mouseDrag(list(left).nth(1).locator(handle), drop, target === 'sibling' ? 'bottom' : 'top');
+    }
+  };
+  const reversed = () => ({ ...SIDES, left: [...SIDES.left].reverse(), leftCards: [...SIDES.leftCards].reverse(), leftPages: [...SIDES.leftPages].reverse() });
+  const readSides = () => JSON.parse(fs.readFileSync(filePath('src/content/sides/both.en.json'), 'utf8'));
+  const savedSides = async (title) => {
+    for (let attempt = 0; attempt < 80 && readSides().title !== title; attempt++) await page.waitForTimeout(100);
+    return readSides();
+  };
+  // Tall enough for a list and its sibling to be in view together.
+  await page.setViewportSize({ width: 1440, height: 2400 });
+  await check('on the page: a row dragged onto a sibling list stays; within its list it moves', async () => {
+    await open('sides', 'both');
+    await dragEach(page.locator('#contentForm'), 'sibling');
+    await control('title').fill('stayed');
+    assert.deepStrictEqual(await savedSides('stayed'), { ...SIDES_ENTRY, title: 'stayed' });
+    await dragEach(page.locator('#contentForm'), 'own');
+    await control('title').fill('moved');
+    assert.deepStrictEqual(await savedSides('moved'), { ...SIDES_ENTRY, title: 'moved', ...reversed() });
+  });
+  await check('in the item modal: the same', async () => {
+    const editSection = async (target, title) => {
+      await page.locator('#contentForm [data-field="sections"] .array-card-edit').click();
+      const editor = page.locator('.array-item-edit-overlay');
+      await dragEach(editor, target);
+      await editor.locator('[data-save]').click();
+      await control('title').fill(title);
+      return (await savedSides(title)).sections;
+    };
+    assert.deepStrictEqual(await editSection('sibling', 'modal stayed'), [{ name: 'S', ...SIDES }]);
+    assert.deepStrictEqual(await editSection('own', 'modal moved'), [{ name: 'S', ...reversed() }]);
   });
 
   await check('no script error in the dashboard', () => assert.deepEqual(pageErrors, []));
