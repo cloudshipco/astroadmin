@@ -211,7 +211,7 @@ try {
   });
   await check("the publish fetch does not recurse into a submodule's repository", async () => {
     const remoteHead = git(subRemote, 'rev-parse', 'main');
-    await commitInCheckout(configFor(fetchSite), createGitClient(configFor(fetchSite, { allowLocalRemote: true })), null, { rebase: () => true });
+    await commitInCheckout(configFor(fetchSite), createGitClient(configFor(fetchSite, { allowLocalRemote: true })), null, { rebase: () => true, pushes: true });
     assert.equal(git(fetchSite, 'rev-parse', 'FETCH_HEAD'), remoteHead, 'positive control: the fetch ran');
     assert.equal(ran('submodule-upload-pack'), false, "the submodule's uploadpack ran");
   });

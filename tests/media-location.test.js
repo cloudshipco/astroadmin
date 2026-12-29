@@ -11,7 +11,7 @@
  * committed, and nobody else's file is, whatever its name; and a commit about
  * to be pushed that holds an earlier version with a location is named in a
  * warning, not rewritten. What the upstream is known to have is what the
- * rebase goes by (a URL remote, another remote, an upstream rewound).
+ * rebase goes by (a URL remote, another remote, an empty one, an upstream rewound).
  *
  *   bun tests/media-location.test.js
  */
@@ -299,6 +299,27 @@ await check('a published photo the upstream was rewound past is not rewritten: t
   assert.ok(!git(remoteDir, 'ls-tree', '-r', '--name-only', 'main').includes('rewound.jpg'), 'and what was dropped stays dropped');
 });
 
+await check('the first push to an empty remote checks every photo, committed or not', async () => {
+  // By its name too: what "origin" had before is not what the new one has.
+  const emptyDir = path.join(tempRoot, 'empty.git');
+  git(tempRoot, 'init', '-q', '--bare', '-b', 'main', emptyDir);
+  assert.ok(holdsPrivateText(fs.readFileSync(path.join(uploads, 'published-before.jpg'))), 'control');
+  const headBefore = git(repoRoot, 'rev-parse', 'HEAD');
+  git(repoRoot, 'remote', 'set-url', 'origin', emptyDir);
+  try {
+    writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: First\n---\n');
+    const { body } = await publish();
+    assert.equal(body.pushed, true, JSON.stringify(body));
+    const sent = execFileSync('/usr/bin/git', ['cat-file', 'blob', 'main:site-a/public/images/published-before.jpg'], { cwd: emptyDir });
+    assert.ok(!holdsPrivateText(sent), 'what is on the new remote is clean');
+    assert.ok(body.mediaWarnings.some(({ file, code }) => file === 'public/images/published-before.jpg' && code === 'location-in-history'), JSON.stringify(body.mediaWarnings));
+  } finally {
+    git(repoRoot, 'reset', '-q', '--hard', headBefore);
+    git(repoRoot, 'remote', 'set-url', 'origin', remoteDir);
+    git(repoRoot, 'fetch', '-q', 'origin');
+  }
+});
+
 await check('an earlier version under a name with a line break is named, and one that cannot be read is said to be', async () => {
   const lineBreak = 'public/images/two\nlines.jpg';
   const commitThenDelete = (name, bytes) => {
@@ -400,6 +421,39 @@ await check('an upload to a folder on another filesystem is stored whole', async
     assert.deepEqual([...partialsIn(partialDir), ...git(repoRoot, 'status', '--porcelain')], []);
   } finally {
     fsPromises.rename = rename;
+  }
+});
+
+await check('a site root that cannot be written to, or a linked staging folder, does not stop an upload or a publish', async () => {
+  const outside = path.join(tempRoot, 'outside');
+  fs.mkdirSync(outside);
+  const cases = {
+    'read-only': () => fs.chmodSync(projectRoot, 0o555),
+    linked: () => { fs.mkdirSync(path.dirname(partialDir)); fs.symlinkSync(outside, partialDir); },
+    'linked above': () => fs.symlinkSync(outside, path.dirname(partialDir)),
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    fs.rmSync(path.dirname(partialDir), { recursive: true, force: true });
+    arrange();
+    const partialsBefore = partialsIn(uploads);
+    try {
+      const { status, body } = await upload(PHOTO, `${name}.jpg`);
+      assert.equal(status, 200, `${name}: ${JSON.stringify(body)}`);
+      const stored = path.join(uploads, body.image.filename);
+      assert.ok(!holdsPrivateText(fs.readFileSync(stored)));
+      fs.rmSync(stored);
+      const copied = `public/images/copied-${name.replace(' ', '-')}.jpg`;
+      writeFile(projectRoot, copied, Buffer.concat([PHOTO, Buffer.from(name)]));
+      const published = await publish();
+      assert.equal(published.body.pushed, true, JSON.stringify(published.body));
+      assert.deepEqual(published.body.mediaWarnings, []);
+      assert.ok(!holdsPrivateText(pushed(copied)));
+      assert.deepEqual(partialsIn(uploads), partialsBefore, 'no copy left beside it');
+      assert.deepEqual(fs.readdirSync(outside), [], 'nothing through the link');
+    } finally {
+      fs.chmodSync(projectRoot, 0o755);
+      fs.rmSync(path.dirname(partialDir), { recursive: true, force: true });
+    }
   }
 });
 

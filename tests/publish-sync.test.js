@@ -443,6 +443,64 @@ try {
     }
   });
 
+  // A person on the server switches the checkout to a branch of their own,
+  // which is not for publishing, while a publish is at `point`. Nothing of
+  // it may reach the remote, and neither branch may be moved.
+  for (const [point, spec, { committed, moved = false }] of [
+    ['is cleaning photos, before it commits', ['before', 'rev-list'], { committed: false }],
+    ['is about to run git commit', ['before', 'commit'], { committed: true }],
+    ['has just committed', ['after', 'commit'], { committed: true }],
+    ['has rebased, before the checkout moves', ['after', 'rebase'], { committed: true, moved: true }],
+    ['is running the check, before it pushes', ['check'], { committed: true }],
+  ]) {
+    for (const [route, send] of [['publish', publish], ['the commit route', commitRoute]]) {
+      await check(`${route}: a branch switched to while it ${point} is not pushed or moved`, async () => {
+        git(projectRoot, 'switch', '-qc', 'preview');
+        // Where the branch check is the only one that can tell (`moved`), the
+        // two branches are at one commit: preview is made at the barrier.
+        if (!moved) {
+          writeFile(projectRoot, 'src/content/pages/draft.md', page('Draft'));
+          git(projectRoot, 'add', 'src/content/pages/draft.md');
+          git(projectRoot, 'commit', '-qm', 'a draft');
+        }
+        git(projectRoot, 'switch', '-q', 'main');
+        if (moved) git(projectRoot, 'branch', '-qD', 'preview');
+        if (moved) developerPushes('README.md', `# ${route}\n`);
+        const remoteBefore = remoteHead();
+        const mainBefore = localHead();
+        assert.equal((await save('home', `Home (${route}, ${point})`)).status, 200);
+        const barrier = installBarrier(spec);
+        try {
+          const sending = send();
+          await barrier.reached();
+          git(projectRoot, 'switch', '-q', ...(moved ? ['-c'] : []), 'preview');
+          const previewBefore = git(projectRoot, 'rev-parse', 'preview');
+          const mainThen = git(projectRoot, 'rev-parse', 'main');
+          barrier.release();
+          const { status, body } = await sending;
+          assert.equal(status, committed ? 500 : 409, JSON.stringify(body));
+          assertNoServerPath(body);
+          assert.equal(remoteHead(), remoteBefore, 'nothing was pushed');
+          assert.equal(tryGit(projectRoot, 'symbolic-ref', '--short', 'HEAD'), 'preview', 'the checkout is where they put it');
+          assert.equal(git(projectRoot, 'rev-parse', 'main'), mainThen, 'main was not moved');
+          if (!committed) assert.equal(mainThen, mainBefore, 'nothing committed');
+          // The one commit git was already starting is the only thing it can hold.
+          if (spec.join(' ') !== 'before commit') assert.equal(git(projectRoot, 'rev-parse', 'preview'), previewBefore, 'preview was not moved');
+          assert.match(readSite('src/content/pages/home.md'), committed && !moved && spec[0] !== 'before' ? /Home/ : /Home \(/, "the editor's text is kept");
+        } finally {
+          barrier.remove();
+          resetSite();
+          git(projectRoot, 'branch', '-qD', 'preview');
+        }
+        // Control: back on its branch, it publishes.
+        assert.equal((await save('about', `About (${route}, ${point})`)).status, 200);
+        const again = await send();
+        assert.equal(again.status, 200, JSON.stringify(again.body));
+        assert.equal(remoteHead(), localHead());
+      });
+    }
+  }
+
   await check('there is no pull route: publishing rebases onto the upstream itself', async () => {
     const response = await fetch(`${base}/api/git/pull`, {
       method: 'POST',
