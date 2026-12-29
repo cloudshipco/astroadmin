@@ -39,14 +39,14 @@ const fixtures = path.join(import.meta.dir, 'fixtures');
 const fixture = (name) => fs.readFileSync(path.join(fixtures, 'location', name));
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-media-metadata-'));
 
-const { check, finish } = createChecker();
+const { check, skip, finish } = createChecker();
 
 function installed(command, args) {
   try {
     execFileSync(command, args, { stdio: 'ignore' });
     return true;
   } catch {
-    console.log(`NOT RUN: checks by ${command} (not installed)`);
+    skip(`reading results back with ${command}`, 'not installed');
     return false;
   }
 }

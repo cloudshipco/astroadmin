@@ -31,6 +31,19 @@ repaired; `z.boolean().default(true)` starting as false; a CRLF JSON file
 rewritten by one edit; Edit and Delete on the wrong card after a reorder; two
 schema parses in one millisecond sharing a temporary file.
 
+## Second review (2026-12-29, Codex gpt-6.3-astra, three areas)
+
+30 findings, all confirmed: 27 fixed, 3 documented as limits (disguised photo
+encodings, deploys that bypass git, server-rendered pages without `public/`).
+Beyond single bugs it changed four decisions:
+
+- Photo locations are best effort for what cameras, phones, drones and common
+  software write. Disguised encodings are out of scope, and the docs say so.
+- The admin deletes only files it recorded as its own, never by name.
+- Dates in lists are no longer matched to rows by similarity.
+- A `file()` collection has no translations; an entry whose root the form
+  cannot hold is read-only; a row cannot be dragged into another list.
+
 ## Defaults the owner may reverse
 
 - #105: an upload is refused only on evidence of a location that cannot be

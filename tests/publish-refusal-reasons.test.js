@@ -114,7 +114,7 @@ const { describeRefusedEntries } = await import('../server/utils/build-failure.j
 const { getConfig } = await import('../server/config.js');
 
 // Made before the capture below, so its lines are printed, not captured.
-const { check, finish } = createChecker();
+const { check, skip, finish } = createChecker();
 
 // The server log: what the app writes, kept for the positive controls.
 const serverLog = [];
@@ -127,7 +127,6 @@ for (const level of ['log', 'warn', 'error']) {
 }
 const report = (line) => process.stdout.write(`${line}\n`);
 
-let skipped = 0;
 
 // What must never reach the body: the server's directories, and Astro's text.
 const FORBIDDEN = [scratch, 'aa-refusal-reasons-', 'astroadmin-check-', os.tmpdir(), fs.realpathSync(os.tmpdir()),
@@ -195,9 +194,7 @@ try {
       assert.match(body.check.problems[0].message, /MDX entry has a syntax error/);
     });
   } else {
-    skipped++;
-    report('⚠️  SKIPPED (iii) the real MDX build: @astrojs/mdx is not installed in this checkout. '
-      + 'tests/build-failure.test.js reads a captured Astro 7 MDX failure instead.');
+    skip('(iii) the real MDX build', '@astrojs/mdx is not installed here; build-failure reads a captured failure instead');
   }
 
   await check('(iv) invalid frontmatter YAML: the sentence, the entry, and our parser\'s line', async () => {
@@ -394,5 +391,4 @@ export default { integrations: [{ name: 'gen', hooks: { 'astro:config:setup': ({
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-if (skipped > 0) report(`\n${skipped} SKIPPED (see above).`);
 finish();

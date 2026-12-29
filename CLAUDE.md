@@ -165,7 +165,9 @@ builds, an install or a long browser run (before a release), and `npm run test:d
 SQLite store's. Every `tests/*.test.js` must be in one of the lists in `run-unit.js`, or the run
 fails; one with fixed ports or tight timings goes in `SERIAL_REASONS`. Every test uses
 `tests/helpers/check.js` (`createChecker`, `finish()` last), so a red file cannot end on a green
-line (#94; `run-unit` fails on a file that does not). `createChecker({ stopAtFailure: true })` is
+line (#94; `run-unit` fails on a file that does not, and passes one on the counts it records in
+`AA_TEST_RECORD`, never on its exit code alone). A check that cannot run here calls
+`skip(name, reason)`, and the summary names it as not run. `createChecker({ stopAtFailure: true })` is
 for a file whose checks build on each other's state. Create it before replacing any console method, let a setup error propagate, and set
 your own `TMPDIR` in a test that inspects `os.tmpdir()`: files run in parallel. CI (`.github/workflows/test.yml`, #49) runs the fast list on Bun 1.4.5: on 1.3.4 a
 large upload to any express server can stall for good. Most run server-less and need env vars:
@@ -381,7 +383,7 @@ large upload to any express server can stall for good. Most run server-less and 
   (`server/utils/throwaway-worktree.js`): a person's stale worktree record survives a
   publish, our own leftover record is removed, an in-use one is kept, nothing the publish
   added stays registered, and broken config that only linked worktrees see refuses the
-  publish with nothing committed. ~3 s.
+  publish with nothing committed. No directory is ever swept, whatever its name or age. ~3 s.
 - `bun tests/publish-bodies.test.js` — the refusal bodies say "committed" only when this
   request committed. <1 s.
 - `bun tests/git-environment.test.js` — git's environment (#64), through a real publish:
@@ -812,22 +814,34 @@ queue, so the old body is never written back.
     their location, serials and owner by same-length edits in place (offsets in MPF, AVIF and
     MP4), used only if a re-read finds nothing private and everything else hashes the same.
     `hasLocationEvidence` has the last word on the whole file: a new location form goes there and
-    in the test's `LOCATION_FORMS`, a new place in `CARRIERS`. Leftovers of a stopped server are
-    deleted, never committed. An unpushed commit holding a location is warned of, never rewritten.
+    in the test's `LOCATION_FORMS`, a new place in `CARRIERS`. Best effort for what devices
+    and common software write, not a guarantee: no parsers for disguised encodings. Lists of parts go
+    through `hold` (memory). Photos are written with `installFile` (`server/utils/partial-files.js`:
+    `.astroadmin/partial/`, then rename); only files recorded there are swept, never by name. The scans
+    and the rebase share one known upstream base, from `commitInCheckout`. An unpushed commit holding a location is warned of, never rewritten.
     `media-warnings`: the panel (`ui/media-warnings.js`, never a toast), and one commit with
     nothing stubbed.
   - `single-entry`, `single-entry-translations` (#106): `server/utils/singletons.js` alone decides
-    which collections hold one entry (a `file()` id that is a const, or config `singletons`); the
-    server refuses a second entry and a delete with a 409.
-  - `card-blocks` (#100): blocks inside a card work in the item modal. `unrendered-keys`,
+    which collections hold one entry (a required literal `id`, or a literal `slug` in a `.strict()`
+    object with no `id`, or config `singletons`); a second entry and a delete are a 409. Check and write
+    are one step (`saveUnlessRefused`/`deleteUnlessRefused`), never inside a checkout hold. A `file()`
+    collection has no translations (`translatable: false`): the server refuses another language, and
+    the dashboard asks `localeOf(collection)`, never `currentLocale`, for an entry.
+  - `card-blocks` (#100): blocks inside a card work in the item modal. `setupRowDrag` is the only drag
+    for form lists, and a row never leaves its list. An entry whose root its form cannot hold
+    (`formHoldsEntry`) gets no form and no saver. `unrendered-keys`,
     `field-paths`, `stored-keys-browser` (slow): rules (7) and (8) above.
   - `plain-warnings` (#60): `issue-sentences.js` rewords an issue only when its message equals
     zod's own default for it; a site's own message is shown as written. `new-entry-browser`: new
     entries, enums, cards and warnings in the real dashboard, by the saved file.
-  - `file-object-collection` (#85): `{ "<id>": {...} }` file() JSON is edited as text, per member
-    (`setJsonMember`); never re-serialise the parsed object (JavaScript reorders number-like keys).
+  - `file-object-collection` (#85): `{ "<id>": {...} }` file() JSON and all other JSON is edited as
+    text at every depth by `serializeJson` alone, so unchanged values keep their bytes; never
+    re-serialise the parsed object (JavaScript reorders number-like keys, rounds large numbers).
     YAML and TOML files of that shape are refused with a reason.
-  - `nested-dates` (#66): a new or changed `z.date()` anywhere is an unquoted YAML date.
+  - `nested-dates` (#66): a new or changed `z.date()` anywhere is an unquoted YAML date, unless the
+    site's zod (`DATE_ZOD`) reads it better as text. A list row that cannot be identified never supplies
+    a value. The server asks a site's zod only through `askSchema` (async, 3 s limit), never
+    `safeParse`: a rejecting async refinement ends the process.
   - `two-zods` (#61): `astro:content`'s `z` is Astro's, a bare `zod` the site's, AstroAdmin's when
     neither is installed; image()/reference() stand-ins come only from `createStandIns`.
     `schema-parser-isolation`: parses in one millisecond never share a bundle; synchronous fs only.
@@ -837,7 +851,9 @@ queue, so the old body is never written back.
   - `library-images-plugin`, `library-images-check` (slow) (#91): in a static build with the
     integration, originals of `public/images/` stay out of `_astro/`. The plugin answers only for
     this package's `components/library-images.js`, compared as a file on disk; `fsPath` stays
-    non-enumerable and names never hold an absolute path, or the check's image cache goes cold.
+    non-enumerable and names never hold an absolute path, or the check's image cache goes cold. A
+    copy is made at render, not import, refused if the photo changed since it was hashed, and keeps the
+    source's extension (Astro picks `assetsPrefix` by it).
 - `bun tests/schema-references.test.js` — Astro's `reference()` parses (a string id;
   `z.array(reference(c))` a list) carrying `referenceCollection`, and `<base>Ids` resolves
   against the DECLARED collections (`<base>s`, `<base>`, `<base>es`, y->ies; nothing declared
@@ -1067,7 +1083,8 @@ queue, so the old body is never written back.
 
 `astroadmin doctor` (`server/doctor/`, docs/doctor.md) has six test files:
 `doctor-coverage` (built-HTML checks on a fixture page, each shown red on a mutated copy),
-`doctor-static` (config, lockfile, submodule, workspace and sharp checks on throwaway repos),
+`doctor-static` (config, lockfile, submodule, workspace and sharp checks on throwaway repos;
+`allowedHosts` is needed only where the config does not plainly call an enabled `astroadmin()`),
 `doctor-cli` (exit codes, `--json`, `--build`, the site's installed astro and never a fetched
 one; a failed build's details point at the output above, never a server log; the doctor
 builds under `<site>/node_modules/.cache`, since Astro 6.3 loses src/assets images when
