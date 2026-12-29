@@ -25,7 +25,7 @@
  */
 
 import matter from 'gray-matter';
-import { datesAsStored, dumpWithDateOnly, hasOwn, isPlainObject, noteDateOnlyText, setOwn } from './content-dates.js';
+import { MAX_ROW_COMPARISONS, datesAsStored, dumpWithDateOnly, hasOwn, isPlainObject, noteDateOnlyText, setOwn } from './content-dates.js';
 
 export { isPlainObject };
 
@@ -120,9 +120,10 @@ function comparable(value) {
 
 /**
  * Where a JSON container's parts stand in its text: each array item, or each
- * `"key": value` member with its key and where its value starts.
+ * `"key": value` member with its key and where its value starts;
+ * and the indentation of a part that is first on its line.
  * @param {string} text - a valid JSON array or object, nothing around it
- * @returns {{close: number, parts: Array<{start: number, end: number, valueStart: number, key?: string, colon?: string}>}}
+ * @returns {{close: number, parts: Array<{start: number, end: number, valueStart: number, indent?: string, key?: string, colon?: string}>}}
  */
 function containerLayout(text) {
   const parts = [];
@@ -146,7 +147,8 @@ function containerLayout(text) {
     const trimmed = whole.trim();
     if (trimmed !== '') {
       const start = position + whole.indexOf(trimmed);
-      const part = { start, end: start + trimmed.length, valueStart: start };
+      const indent = whole.slice(0, start - position).match(/\n([ \t]*)$/)?.[1];
+      const part = { start, end: start + trimmed.length, valueStart: start, indent };
       if (text[0] === '{') {
         const [, keyText, colon] = trimmed.match(/^("(?:[^"\\]|\\.)*")(\s*:\s*)/);
         Object.assign(part, { key: JSON.parse(keyText), colon, valueStart: start + keyText.length + colon.length });
@@ -233,7 +235,7 @@ function editedContainer(next, stored, style, prefix) {
   const { text } = stored;
   const { close, parts } = stored.layout;
   const lead = text.slice(1, parts[0].start);
-  const indentAt = (part) => text.slice(0, part.start).match(/\n([ \t]*)$/)?.[1] ?? prefix;
+  const indentAt = (part) => part.indent ?? prefix;
   const gapAfter = (index) => text.slice(parts[index].end, parts[index + 1].start);
   const separator = parts.length > 1 ? gapAfter(0) : `,${lead === '' ? style.space : lead}`;
 
@@ -287,7 +289,8 @@ function editedItems(next, stored, parts, style, indentAt) {
     places[position] = byContent.get(content)?.shift() ?? -1;
     unused.delete(places[position]);
   });
-  const left = [...unused].map((index) => stored[index]);
+  const added = places.filter((place) => place < 0).length;
+  const left = added * unused.size > MAX_ROW_COMPARISONS ? [] : [...unused].map((index) => stored[index]);
   return next.map((item, position) => {
     const index = places[position];
     if (index >= 0) return { index, text: stored[index].text };

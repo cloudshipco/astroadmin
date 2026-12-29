@@ -81,6 +81,7 @@ export const collections = {
       checked: z.date().refine(async (value) => value.getUTCFullYear() === 2026, 'Must be in 2026').optional(),
       broken: z.date().refine(async () => { throw new Error('the lookup failed'); }).optional(),
       stuck: z.date().refine(() => new Promise(() => {})).optional(),
+      stamp: z.date().transform((date) => date.getTime()).catch(0).optional(),
       cards: z.array(z.object({ label: z.string(), note: z.string().optional(), time: z.union([z.string(), z.date()]) })).optional(),
       decks: z.array(z.object({ name: z.string(), items: z.array(z.object({ label: z.string(), note: z.string().optional(), time: z.coerce.date() })) })).optional(),
     }),
@@ -174,6 +175,12 @@ await check('blocks swapped: a note does not take the date type of the event tha
   const { text, validation } = await save(STORED, (data) => ({ ...data, blocks: [data.blocks[1], data.blocks[0]] }));
   assert.match(text, /type: note\n    when: '2026-01-16'/);
   assert.match(text, /type: event\n    when: 2026-01-15\n/);
+  assert.deepEqual(validation, valid);
+});
+
+await check('an event replaced by a note in a list of the same length: the note is not the event', async () => {
+  const { text, validation } = await save(STORED, (data) => ({ ...data, blocks: [{ type: 'note', when: '2026-04-01', label: 'N' }, data.blocks[1]] }));
+  assert.match(text, /type: note\n    when: '2026-04-01'/);
   assert.deepEqual(validation, valid);
 });
 
@@ -309,6 +316,8 @@ await check('a preprocessor that turns only text into a date keeps text: changed
   const fresh = await save(null, () => ({ title: 'T', textOnly: '2026-05-02' }));
   assert.match(fresh.text, /textOnly: '2026-05-02'/);
   assert.equal((await readBySite('textOnly')).toISOString(), '2026-05-02T00:00:00.000Z');
+  await save(null, () => ({ title: 'T', wrapped: { on: '2026-05-03' } }));
+  assert.equal((await readBySite('wrapped'))?.on.toISOString(), '2026-05-03T00:00:00.000Z', 'new in the object it wraps');
   // Stored unquoted, the site reads null: an edit writes the form it reads.
   await save('---\ntitle: T\ntextOnly: 2026-05-01\n---\n', (data) => ({ ...data, textOnly: '2026-05-02' }));
   assert.equal((await readBySite('textOnly')).toISOString(), '2026-05-02T00:00:00.000Z');
@@ -321,6 +330,11 @@ await check('a preprocessor that refuses date text still gets a date: new, and c
   const changed = await save("---\ntitle: T\nblankable: '2026-05-01'\n---\n", (data) => ({ ...data, blankable: '2026-05-02' }));
   assert.match(changed.text, /^blankable: 2026-05-02$/m);
   assert.deepEqual(changed.validation, valid);
+});
+
+await check('a .catch() value is not a reading of the date', async () => {
+  await save("---\ntitle: T\nstamp: '2026-05-01'\n---\n", (data) => ({ ...data, stamp: '2026-05-02' }));
+  assert.equal(await readBySite('stamp'), Date.UTC(2026, 4, 2));
 });
 
 for (const [key, wrap, indent] of [

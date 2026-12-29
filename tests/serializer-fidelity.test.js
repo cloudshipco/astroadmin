@@ -291,6 +291,29 @@ check('JSON: rows JavaScript reads as the same keep their own text when one is e
   assert.equal(editedJson(original, (data) => { data[0].n = 1; }), original.replace('9007199254740992', '1'));
 });
 
+check('JSON: a save of a file with many entries costs in proportion to their number', () => {
+  // The best of three, against a smaller file, so a busy machine does not matter.
+  const costOf = (count, shape) => {
+    const entries = Array.from({ length: count }, (_, index) => ({ title: `T ${index}`, when: 'x', tags: ['a', 'b'], text: 'word '.repeat(20) }));
+    const original = JSON.stringify(shape(entries), null, 2);
+    const data = JSON.parse(original);
+    Object.values(data)[count >> 1].title = 'Edited';
+    const times = [1, 2, 3].map(() => {
+      const started = performance.now();
+      const text = serializeJson(data, original);
+      const time = performance.now() - started;
+      assert.equal(text, original.replace(`"T ${count >> 1}"`, '"Edited"'));
+      return time;
+    });
+    return Math.min(...times);
+  };
+  for (const [label, shape] of [['an object', (entries) => Object.fromEntries(entries.map((entry, index) => [`k${index}`, entry]))], ['a list', (entries) => entries]]) {
+    costOf(500, shape); // warm
+    const [small, large] = [costOf(500, shape), costOf(8000, shape)];
+    assert.ok(large < small * 32, `${label}: 500 entries ${small.toFixed(1)} ms, 8000 entries ${large.toFixed(1)} ms`);
+  }
+});
+
 check('JSON: a new row or key in a one-line file is written on that line', () => {
   assert.equal(editedJson('[{"id":"a","n":1.0}]', (data) => { data.push({ id: 'b', tags: ['x', 'y'] }); }), '[{"id":"a","n":1.0},{"id":"b","tags":["x","y"]}]');
   assert.equal(editedJson('{"a": 1.0}', (data) => { data.b = { c: [] }; }), '{"a": 1.0, "b": {"c": []}}');

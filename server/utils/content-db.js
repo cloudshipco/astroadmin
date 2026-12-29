@@ -67,12 +67,13 @@ export async function readContent(collection, slug, locale = null) {
   };
 }
 
-export async function writeContent(collection, slug, { data, body, type, keepStoredBody = false }, locale = null) {
+export async function writeContent(collection, slug, { data, body, type, keepStoredBody = false, guard }, locale = null) {
   sanitizePath(collection);
   sanitizePath(slug);
 
   const { isFile } = await getCollectionLoaderInfo(collection);
   const effectiveLocale = isFile ? null : locale;
+  await guard?.();
   // As in the files store: with nothing said about the body, keep the stored
   // one, read in the same synchronous step as the write below.
   if (keepStoredBody) body = getEntry(collection, slug, effectiveLocale)?.body ?? '';
@@ -113,12 +114,13 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
   return { filePath: logicalId(collection, slug, effectiveLocale), locale: effectiveLocale };
 }
 
-export async function deleteContent(collection, slug, locale = null) {
+export async function deleteContent(collection, slug, locale = null, { guard } = {}) {
   sanitizePath(collection);
   sanitizePath(slug);
 
   const { isFile } = await getCollectionLoaderInfo(collection);
   const effectiveLocale = isFile ? null : locale;
+  await guard?.();
 
   const changes = deleteEntry(collection, slug, effectiveLocale);
   if (changes === 0) {

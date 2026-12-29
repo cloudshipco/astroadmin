@@ -137,20 +137,30 @@ function lastFileNeeded(files, defaultLocale) {
 }
 
 // What may be created or deleted is decided from the entries there are, so
-// the decision and the write it allows are one step per collection: of two
-// deletes at once the second sees the first's result. Held only by the
-// single-entry collections, and never inside a checkout hold: the write takes
-// its own (content-files.js), and holding one while waiting for a file's queue
-// would deadlock with a publish waiting for the checkout.
+// the decision and the write it allows are one step. The store runs the guard
+// just before the write, holding the checkout, so no publish comes between;
+// and the writes run one at a time per collection, since two entries can be
+// two files, each with a queue of its own. The queue is never held inside a
+// checkout hold: waiting there for a write that waits for the checkout would
+// deadlock with a publish.
 const oneAtATime = createTaskQueue();
 
-/** `write()`, unless `refusalOf()` says why not. */
+/** Thrown by a guard, so the store does not write. */
+class WriteRefused extends Error {}
+
+/** `write(guard)`, where the guard refuses if `refusalOf()` says why not. */
 async function writeUnlessRefused(collection, refusalOf, write) {
   if ((await singletonOf(collection, [])) === null) return { refusal: null, result: await write() };
-  return oneAtATime(collection, async () => {
+  const guard = async () => {
     const refusal = await refusalOf();
-    return refusal ? { refusal, result: null } : { refusal: null, result: await write() };
-  });
+    if (refusal) throw new WriteRefused(refusal);
+  };
+  try {
+    return { refusal: null, result: await oneAtATime(collection, () => write(guard)) };
+  } catch (error) {
+    if (error instanceof WriteRefused) return { refusal: error.message, result: null };
+    throw error;
+  }
 }
 
 /**
@@ -159,9 +169,10 @@ async function writeUnlessRefused(collection, refusalOf, write) {
  * @template Result
  * @param {string} collection
  * @param {string} slug
- * @param {() => Promise<Result>} save
+ * @param {(guard?: () => Promise<void>) => Promise<Result>} save - passes the
+ *   guard on to the store's writeContent
  * @returns {Promise<{refusal: string|null, result: Result|null}>} `refusal` is
- *   why the save did not run
+ *   why nothing was written
  */
 export function saveUnlessRefused(collection, slug, save) {
   return writeUnlessRefused(collection, async () => {
