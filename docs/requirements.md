@@ -35,6 +35,11 @@ The collection folders and files can live anywhere; AstroAdmin reads and
 writes wherever each loader points. A `glob()` loader without a `base` is
 read from `src/content/<collection>/`.
 
+A site with an adapter that uses `CmsImage` or `CmsVideo` on pages rendered
+on demand needs its `public/` folder on the server too, at the path it was
+built at: see
+[Pages rendered on demand](./optimised-images.md#pages-rendered-on-demand).
+
 ## Content files
 
 | Kind | Files | Notes |
