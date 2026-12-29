@@ -338,9 +338,11 @@ await check('XMP in UTF-16 is read and cleaned like any other', async () => {
   ).toString('latin1').replace('TITLE', '\u0100\u3c3c\u3e00 kept'); // holding the bytes of < and >
   for (const bigEndian of [false, true]) {
     const encode = (string) => (bigEndian ? Buffer.from(string, 'utf16le').swap16() : Buffer.from(string, 'utf16le'));
-    const sample = withSegments(jpeg, segment(0xe1, Buffer.concat([XMP_HEADER, encode(`\ufeff${packet}`)])));
-    const cleaned = await assertCleaned(sample, ['12.345678', '98.765432', 'Inventedville'].map(encode));
-    for (const kept of ['Example Credit', '\u0100\u3c3c\u3e00 kept', 'xmlns:pos=']) assert.ok(cleaned.includes(encode(kept)), kept);
+    for (const before of ['\ufeff', '', '\n', '\ufeff\r\n ', ' \t\n']) {
+      const sample = withSegments(jpeg, segment(0xe1, Buffer.concat([XMP_HEADER, encode(`${before}${packet}`)])));
+      const cleaned = await assertCleaned(sample, ['12.345678', '98.765432', 'Inventedville'].map(encode));
+      for (const kept of ['Example Credit', '\u0100\u3c3c\u3e00 kept', 'xmlns:pos=']) assert.ok(cleaned.includes(encode(kept)), kept);
+    }
   }
 });
 
@@ -585,6 +587,10 @@ const POSITION_CAPTIONS = [
   '12\u00b020\'44"S 98\u00b045\'55"W',
   '$GPRMC,123519,A,1220.74068,S,09845.92592,W,022.4,084.4,230394,003.1,W*6A',
   '$GNGGA,123519.00,1220.7407,N,09845.9259,E,1,08,0.9,545.4,M,46.9,M,,*47',
+  '$GPRMC,123519,A,1220.74,S,09845.93,W,022.4,084.4,230394,003.1,W*6A',
+  '$GPRMC,123519,A,1220,S,09845,W,022.4,084.4,230394,003.1,W*6A', '$GPRMC,123519,A,1220.7406812345,S,09845.9259212345,W,022.4,084.4,230394,003.1,W*6A',
+  'GPS Coordinates: -12.345678, -98.765432', 'GPS position = 12.345678, 98.765432', 'N 12.3456 E 98.76543210987654',
+  '-12.345678 S, 98.765432 W',
 ];
 const ORDINARY_CAPTIONS = [
   'Turn on the GPS and follow the signs.', 'GPS version 2.30, from 4.50 a month', 'GPS (3.125 GHz)',
@@ -593,6 +599,7 @@ const ORDINARY_CAPTIONS = [
   '00:00:01.000, 00:00:02.500', 'x264 psy_rd=1.00:0.00 qcomp=0.600, 0.700',
   // Numbers that are not degrees, or that nothing says are a position.
   'Animation keyframes: (640.12500, 480.25000)', 'Move the point to (12.34567, 98.76543)', 'GPS (640.125, 480.250) in pixels', 'GPS(98.7654, 120.1234)',
+  '640.12500 N, 120.25000 E', '1012.3456 N, 98.7654 E', 'GPS (12.3456, 98.7654.3210)', 'Coordinates: 12.345678, 98.765432 on the grid',
   '12.3456 N, 480.2500 E', 'Lat: 640.125, Lon: 12.345', '$GPRMC,000000,V,,,,,,,230394,,*2F', '$GPGGA,000000,0000.0000,N,00000.0000,E,0,00,,,M,,M,,*66',
 ];
 await check('a subtitle track with positions is a location; one that only talks of GPS is not', () => {
