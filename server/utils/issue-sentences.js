@@ -19,6 +19,7 @@
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { config } from '../config.js';
+import { askSchema } from './ask-schema.js';
 
 /** @typedef {(issue: Object) => (string|undefined)} DefaultWording */
 
@@ -86,7 +87,7 @@ export async function findIssues(zodSchema, data) {
     ? { error: (raw) => { note(raw); return undefined; } }
     : { errorMap: (raw, context) => { note(raw); return { message: context.defaultError }; } };
 
-  const result = await zodSchema.safeParseAsync(data, errorMap);
+  const result = await askSchema(zodSchema, data, errorMap);
   if (result.success) return [];
   return result.error.issues.map((issue) => {
     const match = defaults.find(({ raw, wording }) => wording === issue.message

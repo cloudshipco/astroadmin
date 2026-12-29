@@ -260,40 +260,40 @@ try {
   const DATE = { type: 'string', format: 'date', 'x-astroadmin-date': true };
   const { serializeMarkdown } = await import('../server/utils/content-format.js');
 
-  await check('schema date field: a NEW YYYY-MM-DD value is written as an unquoted date (new entry and new key)', () => {
+  await check('schema date field: a NEW YYYY-MM-DD value is written as an unquoted date (new entry and new key)', async () => {
     const schema = { type: 'object', properties: { publishDate: DATE, code: { type: 'string' } } };
-    const fresh = serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, null, { schema });
+    const fresh = await serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, null, { schema });
     assert.match(fresh, /^publishDate: 2026-02-01$/m, fresh);
     assert.ok(matter(fresh, {}).data.publishDate instanceof Date);
-    const added = serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, '---\ntitle: T\n---\nHi\n', { schema });
+    const added = await serializeMarkdown('Hi', { title: 'T', publishDate: '2026-02-01' }, '---\ntitle: T\n---\nHi\n', { schema });
     assert.equal(added, '---\ntitle: T\npublishDate: 2026-02-01\n---\nHi\n');
   });
 
-  await check('a date-time edited without a zone or seconds stays a Date, read as UTC like YAML', () => {
+  await check('a date-time edited without a zone or seconds stays a Date, read as UTC like YAML', async () => {
     // A datetime-local input sends 2026-01-16T09:30 (no seconds, no zone). YAML reads
     // a zoneless timestamp as UTC; JavaScript's Date() would read it as local time.
     const original = '---\nwhen: 2026-01-15T10:00:00.000Z\n---\nHi\n';
     for (const sent of ['2026-01-16T09:30', '2026-01-16 09:30:00']) {
-      const out = serializeMarkdown('Hi', { when: sent }, original);
+      const out = await serializeMarkdown('Hi', { when: sent }, original);
       const when = matter(out, {}).data.when;
       assert.ok(when instanceof Date, `${sent}: must stay a Date, got ${JSON.stringify(when)} in ${out}`);
       assert.equal(when.toISOString(), '2026-01-16T09:30:00.000Z', sent);
     }
-    const fresh = serializeMarkdown('Hi', { when: '2026-01-16T09:30' }, null, { schema: { type: 'object', properties: { when: DATE } } });
+    const fresh = await serializeMarkdown('Hi', { when: '2026-01-16T09:30' }, null, { schema: { type: 'object', properties: { when: DATE } } });
     assert.equal(matter(fresh, {}).data.when.toISOString(), '2026-01-16T09:30:00.000Z', fresh);
   });
 
-  await check('schema date field: a quoted value stays a string where the schema takes date text; a non-date field is never converted', () => {
+  await check('schema date field: a quoted value stays a string where the schema takes date text; a non-date field is never converted', async () => {
     const schema = { type: 'object', properties: { publishDate: { ...DATE, 'x-accepts-date-text': true }, code: { type: 'string' } } };
-    const kept = serializeMarkdown('Hi', { publishDate: '2026-03-01' }, "---\npublishDate: '2026-01-15'\n---\nHi\n", { schema });
+    const kept = await serializeMarkdown('Hi', { publishDate: '2026-03-01' }, "---\npublishDate: '2026-01-15'\n---\nHi\n", { schema });
     assert.equal(matter(kept, {}).data.publishDate, '2026-03-01');
-    const other = serializeMarkdown('Hi', { code: '2026-02-01' }, null, { schema });
+    const other = await serializeMarkdown('Hi', { code: '2026-02-01' }, null, { schema });
     assert.equal(matter(other, {}).data.code, '2026-02-01', 'not in the date set: stays a string');
-    const noSchema = serializeMarkdown('Hi', { publishDate: '2026-02-01' }, null);
+    const noSchema = await serializeMarkdown('Hi', { publishDate: '2026-02-01' }, null);
     assert.equal(matter(noSchema, {}).data.publishDate, '2026-02-01', 'no schema information: no guessing from the string');
   });
 
-  await check('the serialiser reads the parser\'s x-astroadmin-date marker, not format alone', () => {
+  await check('the serialiser reads the parser\'s x-astroadmin-date marker, not format alone', async () => {
     // z.date()/z.coerce.date() carry 'x-astroadmin-date'; z.iso.date() and zod 3's
     // z.string().date() also emit format: 'date' but are STRINGS and must stay so.
     const schema = { type: 'object', properties: {
@@ -305,7 +305,7 @@ try {
       isoDateTime: { type: 'string', format: 'date-time' },
     } };
     const sent = Object.fromEntries(Object.keys(schema.properties).map((key) => [key, '2026-02-01']));
-    const written = matter(serializeMarkdown('Hi', sent, null, { schema }), {}).data;
+    const written = matter(await serializeMarkdown('Hi', sent, null, { schema }), {}).data;
     assert.deepEqual(Object.keys(written).filter((key) => written[key] instanceof Date), ['a', 'b', 'c']);
   });
 

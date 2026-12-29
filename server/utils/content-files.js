@@ -376,7 +376,7 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
       content = serializeJson(orderLike(original, data), originalText);
     } else {
       const bodyText = keepStoredBody ? (originalText === null ? '' : parseFrontmatter(originalText).content) : body || '';
-      content = serializeMarkdown(bodyText, data, originalText, { schema: info.jsonSchema });
+      content = await serializeMarkdown(bodyText, data, originalText, { schema: info.jsonSchema });
     }
     await atomicWriteFile(filePath, content);
     recordWrittenSave(filePath, saveOrder);

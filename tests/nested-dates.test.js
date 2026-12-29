@@ -19,7 +19,7 @@
  */
 
 import assert from 'node:assert';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,12 +30,12 @@ const childZod = process.argv[2] === '--zod' ? Number(process.argv[3]) : null;
 const checker = createChecker();
 
 if (childZod === null) {
-  for (const zodVersion of [4, 3]) {
-    checker.check(`zod ${zodVersion}: its checks, above, all passed`, () => {
-      const result = spawnSync(process.execPath, [import.meta.path, '--zod', String(zodVersion)], { stdio: 'inherit' });
-      assert.equal(result.status, 0, `exit ${result.status} ${result.signal ?? ''}`);
-    });
-  }
+  // At once: each waits out the time limit on a schema that never answers.
+  await Promise.all([4, 3].map((zodVersion) => checker.check(`zod ${zodVersion}: its checks, above, all passed`, async () => {
+    const child = spawn(process.execPath, [import.meta.path, '--zod', String(zodVersion)], { stdio: 'inherit' });
+    const ending = await new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+    assert.deepEqual(ending, { code: 0, signal: null });
+  })));
   checker.finish();
   process.exit(process.exitCode ?? 0);
 }
@@ -78,6 +78,9 @@ export const collections = {
       textOnly: z.preprocess((value) => (typeof value === 'string' ? new Date(value) : null), z.date().nullable()).optional(),
       blankable: z.preprocess((value) => (value === '' ? undefined : value), z.date().optional()).optional(),
       wrapped: z.preprocess((value) => (typeof value?.on === 'string' ? { on: new Date(value.on) } : null), z.object({ on: z.date() }).nullable()).optional(),
+      checked: z.date().refine(async (value) => value.getUTCFullYear() === 2026, 'Must be in 2026').optional(),
+      broken: z.date().refine(async () => { throw new Error('the lookup failed'); }).optional(),
+      stuck: z.date().refine(() => new Promise(() => {})).optional(),
       cards: z.array(z.object({ label: z.string(), note: z.string().optional(), time: z.union([z.string(), z.date()]) })).optional(),
       decks: z.array(z.object({ name: z.string(), items: z.array(z.object({ label: z.string(), note: z.string().optional(), time: z.coerce.date() })) })).optional(),
     }),
@@ -99,9 +102,9 @@ const loginResponse = await fetch(`${base}/api/login`, {
   body: JSON.stringify({ username: 'admin', password: 'admin' }),
 });
 const cookie = loginResponse.headers.get('set-cookie').split(';')[0];
-const request = async (method, payload) => {
+const request = async (method, payload, signal) => {
   const response = await fetch(`${base}/api/content/pages/home`, {
-    method, headers: { cookie, 'Content-Type': 'application/json' }, ...(payload ? { body: JSON.stringify(payload) } : {}),
+    method, signal, headers: { cookie, 'Content-Type': 'application/json' }, ...(payload ? { body: JSON.stringify(payload) } : {}),
   });
   assert.equal(response.status, 200, await response.clone().text());
   return response.json();
@@ -353,6 +356,35 @@ for (const [key, wrap, indent] of [
 
 await check('an untouched save is byte-identical', async () => {
   for (const original of [STORED, LOOSE]) assert.equal((await save(original, (data) => data)).text, original);
+});
+
+// An unhandled rejection ends the process, and the admin's server with it.
+const unhandled = [];
+process.on('unhandledRejection', (reason) => { unhandled.push(String(reason)); });
+
+await check('an async refinement that resolves or rejects: the date is saved, and the server goes on', async () => {
+  for (const [key, status] of [['checked', 'valid'], ['broken', 'unchecked']]) {
+    const original = `---\ntitle: T\n${key}: 2026-01-01\n---\n`;
+    const edited = await save(original, (data) => ({ ...data, [key]: '2026-02-01' }));
+    assert.equal(edited.text, original.replace('2026-01-01', '2026-02-01'));
+    assert.equal(edited.validation.status, status);
+    const repaired = await save(original.replace('2026-01-01', "'2026-01-01'"), (data) => ({ ...data, [key]: '2026-02-01' }));
+    assert.equal(repaired.text, edited.text);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await request('GET')).data[key], '2026-02-01T00:00:00.000Z', 'the server still answers');
+  }
+  assert.deepEqual(unhandled, []);
+  assert.equal((await save(null, () => ({ title: 'T', checked: '2025-02-01' }))).validation.issues[0].message, 'Must be in 2026');
+});
+
+await check('a refinement that never settles: the save is written and answered all the same', async () => {
+  fs.writeFileSync(pagePath, '---\ntitle: T\nstuck: 2026-01-01\n---\n');
+  const { validation } = await request('POST', {
+    data: { title: 'New', stuck: '2026-02-01', blocks: [{ type: 'note', when: 'x', label: '' }] },
+    body: '', type: 'content', blankOptionals: ['blocks[0].label'],
+  }, AbortSignal.timeout(20_000));
+  assert.equal(validation.status, 'unchecked');
+  assert.match(fs.readFileSync(pagePath, 'utf8'), /^title: New\nstuck: 2026-02-01$/m);
 });
 
 server.close();

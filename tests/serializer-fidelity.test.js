@@ -39,8 +39,8 @@ const readBack = (text) => {
   return { data: parsed.data, body: parsed.content };
 };
 
-check('control: an ordinary save reads back as written', () => {
-  const out = serializeMarkdown('Body\n', { title: 'B' }, '---\ntitle: A\n---\nBody\n');
+await check('control: an ordinary save reads back as written', async () => {
+  const out = await serializeMarkdown('Body\n', { title: 'B' }, '---\ntitle: A\n---\nBody\n');
   assert.equal(out, '---\ntitle: B\n---\nBody\n');
 });
 
@@ -55,25 +55,25 @@ const ORIGINALS = {
 };
 
 for (const [label, original] of Object.entries(ORIGINALS)) {
-  check(`a body starting with a --- block is written verbatim: ${label}`, () => {
+  await check(`a body starting with a --- block is written verbatim: ${label}`, async () => {
     const data = original && original.includes('list') ? { title: 'B', list: { a: 1 } } : { title: 'B' };
-    const out = serializeMarkdown(FRONTMATTER_LIKE_BODY, data, original);
+    const out = await serializeMarkdown(FRONTMATTER_LIKE_BODY, data, original);
     const back = readBack(out);
     assert.deepEqual(back.data, data, out);
     assert.equal(back.body, FRONTMATTER_LIKE_BODY, out);
   });
 
-  check(`a body starting with invalid YAML in a --- block saves: ${label}`, () => {
+  await check(`a body starting with invalid YAML in a --- block saves: ${label}`, async () => {
     const body = '---\nIntro: [not YAML\n';
-    const out = serializeMarkdown(body, { title: 'B' }, original && original.includes('list') ? '---\ntitle: A\n---\nold\n' : original);
+    const out = await serializeMarkdown(body, { title: 'B' }, original && original.includes('list') ? '---\ntitle: A\n---\nold\n' : original);
     const back = readBack(out);
     assert.deepEqual(back.data, { title: 'B' }, out);
     assert.equal(back.body, body, out);
   });
 }
 
-check('an entry with no data keeps a frontmatter-like body as body', () => {
-  const out = serializeMarkdown(FRONTMATTER_LIKE_BODY, {}, null);
+await check('an entry with no data keeps a frontmatter-like body as body', async () => {
+  const out = await serializeMarkdown(FRONTMATTER_LIKE_BODY, {}, null);
   const back = readBack(out);
   assert.deepEqual(back.data, {});
   assert.equal(back.body, FRONTMATTER_LIKE_BODY, out);
@@ -85,29 +85,29 @@ check('an entry with no data keeps a frontmatter-like body as body', () => {
 // which used to be written as a newline, so every save added a blank line
 // after the `---` (#71).
 
-check('a bodyless file stays bodyless when a key changes', () => {
+await check('a bodyless file stays bodyless when a key changes', async () => {
   const original = '---\ntitle: A\n---\n';
   assert.equal(readBack(original).body, '', 'control: the stored body is empty');
-  const out = serializeMarkdown(readBack(original).body, { title: 'B' }, original);
+  const out = await serializeMarkdown(readBack(original).body, { title: 'B' }, original);
   assert.equal(out, '---\ntitle: B\n---\n');
 });
 
-check('a bodyless file whose frontmatter the candidate cannot follow stays bodyless', () => {
+await check('a bodyless file whose frontmatter the candidate cannot follow stays bodyless', async () => {
   const original = '---\ntitle: A\nlist: {a: 1}\n---\n';
-  const out = serializeMarkdown('', { title: 'B', list: { a: 1 } }, original);
+  const out = await serializeMarkdown('', { title: 'B', list: { a: 1 } }, original);
   assert.deepEqual(readBack(out), { data: { title: 'B', list: { a: 1 } }, body: '' }, out);
   assert.ok(out.endsWith('---\n'), `no blank line after the fence:\n${JSON.stringify(out)}`);
 });
 
-check('a bodyless CRLF file and a new bodyless entry end at the fence', () => {
-  assert.equal(serializeMarkdown('', { title: 'B' }, '---\r\ntitle: A\r\n---\r\n'), '---\ntitle: B\n---\n');
-  assert.equal(serializeMarkdown('', { title: 'B' }, null), '---\ntitle: B\n---\n');
+await check('a bodyless CRLF file and a new bodyless entry end at the fence', async () => {
+  assert.equal(await serializeMarkdown('', { title: 'B' }, '---\r\ntitle: A\r\n---\r\n'), '---\ntitle: B\n---\n');
+  assert.equal(await serializeMarkdown('', { title: 'B' }, null), '---\ntitle: B\n---\n');
 });
 
-check('a file with one blank line after the fence keeps it', () => {
+await check('a file with one blank line after the fence keeps it', async () => {
   const original = '---\ntitle: A\n---\n\n';
   assert.equal(readBack(original).body, '\n', 'control: the stored body is one newline');
-  const out = serializeMarkdown(readBack(original).body, { title: 'B' }, original);
+  const out = await serializeMarkdown(readBack(original).body, { title: 'B' }, original);
   assert.equal(out, '---\ntitle: B\n---\n\n');
   assert.equal(readBack(out).body, '\n');
 });
@@ -122,26 +122,26 @@ check('control: the keep-chomp fixture holds two trailing newlines', () => {
   assert.equal(readBack(KEEP_FILE).data.text, 'line\n\n');
 });
 
-check('a final keep-chomp scalar keeps its trailing newlines when only the title changes', () => {
-  const out = serializeMarkdown('body\n', { title: 'B', author: 'Ann', text: 'line\n\n' }, KEEP_FILE);
+await check('a final keep-chomp scalar keeps its trailing newlines when only the title changes', async () => {
+  const out = await serializeMarkdown('body\n', { title: 'B', author: 'Ann', text: 'line\n\n' }, KEEP_FILE);
   assert.deepEqual(readBack(out).data, { title: 'B', author: 'Ann', text: 'line\n\n' }, out);
   assert.equal(out, KEEP_FILE.replace('title: A', 'title: B'), 'unchanged keys keep their text');
 });
 
-check('an edited final keep-chomp scalar keeps its trailing newlines', () => {
-  const out = serializeMarkdown('body\n', { title: 'A', author: 'Ann', text: 'other\n\n\n' }, KEEP_FILE);
+await check('an edited final keep-chomp scalar keeps its trailing newlines', async () => {
+  const out = await serializeMarkdown('body\n', { title: 'A', author: 'Ann', text: 'other\n\n\n' }, KEEP_FILE);
   assert.deepEqual(readBack(out).data, { title: 'A', author: 'Ann', text: 'other\n\n\n' }, out);
 });
 
-check('a new entry with a value ending in blank lines keeps them', () => {
-  const out = serializeMarkdown('body\n', { title: 'A', text: 'line\n\n' }, null);
+await check('a new entry with a value ending in blank lines keeps them', async () => {
+  const out = await serializeMarkdown('body\n', { title: 'A', text: 'line\n\n' }, null);
   assert.deepEqual(readBack(out).data, { title: 'A', text: 'line\n\n' }, out);
 });
 
-check('a CRLF file with a final keep-chomp scalar keeps it', () => {
+await check('a CRLF file with a final keep-chomp scalar keeps it', async () => {
   const crlf = KEEP_FILE.replace(/\n/g, '\r\n');
   const original = readBack(crlf).data.text;
-  const out = serializeMarkdown('body\n', { title: 'B', author: 'Ann', text: original }, crlf);
+  const out = await serializeMarkdown('body\n', { title: 'B', author: 'Ann', text: original }, crlf);
   assert.deepEqual(readBack(out).data, { title: 'B', author: 'Ann', text: original }, out);
 });
 
@@ -165,8 +165,8 @@ check('orderLike keeps a NEW own __proto__ key', () => {
   assert.deepEqual(Object.keys(ordered), ['title', '__proto__']);
 });
 
-check('datesAsStored keeps an own __proto__ key', () => {
-  const restored = datesAsStored(JSON.parse(PROTO_JSON), JSON.parse(PROTO_JSON));
+await check('datesAsStored keeps an own __proto__ key', async () => {
+  const restored = await datesAsStored(JSON.parse(PROTO_JSON), JSON.parse(PROTO_JSON));
   assert.deepEqual(Object.keys(restored), ['title', '__proto__']);
   assert.ok(sameValue(restored, JSON.parse(PROTO_JSON)));
 });
@@ -176,16 +176,16 @@ check('serializeJson writes an own __proto__ key', () => {
   assert.deepEqual(Object.keys(JSON.parse(out)), ['title', '__proto__'], out);
 });
 
-check('serializeMarkdown writes an own __proto__ key, edited or not', () => {
+await check('serializeMarkdown writes an own __proto__ key, edited or not', async () => {
   const original = '---\ntitle: A\n__proto__:\n  x: 1\n---\nbody\n';
   assert.deepEqual(Object.keys(readBack(original).data), ['title', '__proto__'], 'control: js-yaml reads an own key');
   for (const data of [JSON.parse('{"title":"B","__proto__":{"x":1}}'), JSON.parse('{"title":"B","__proto__":{"x":2}}')]) {
-    const out = serializeMarkdown('body\n', data, original);
+    const out = await serializeMarkdown('body\n', data, original);
     const back = readBack(out).data;
     assert.deepEqual(Object.keys(back), ['title', '__proto__'], out);
     assert.deepEqual(back.__proto__, data.__proto__, out);
   }
-  const fresh = serializeMarkdown('body\n', JSON.parse('{"title":"B","__proto__":{"x":1}}'), null);
+  const fresh = await serializeMarkdown('body\n', JSON.parse('{"title":"B","__proto__":{"x":1}}'), null);
   assert.deepEqual(Object.keys(readBack(fresh).data), ['title', '__proto__'], fresh);
 });
 

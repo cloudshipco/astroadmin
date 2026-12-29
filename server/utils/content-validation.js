@@ -20,6 +20,7 @@ import { loadSchemas } from './collections.js';
 import { readContent } from './content.js';
 import { parseFrontmatter } from './content-format.js';
 import { IMAGE_MARKER } from './schema-parser.js';
+import { askSchema } from './ask-schema.js';
 import { findIssues } from './issue-sentences.js';
 import { fileLoaderItems } from './file-loader-items.js';
 
@@ -270,7 +271,7 @@ function withoutBlanks(data, removals) {
 
 /** The formatted paths of every issue the site's zod finds in `data`. */
 async function issuePathsOf(zodSchema, data) {
-  const result = await zodSchema.safeParseAsync(data);
+  const result = await askSchema(zodSchema, data);
   return new Set(result.success ? [] : result.error.issues.map((issue) => formatIssuePath(issue.path || [])));
 }
 

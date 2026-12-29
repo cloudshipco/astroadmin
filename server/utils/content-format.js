@@ -404,11 +404,11 @@ function frontmatterMatches(text, data, body) {
  * @param {{schema?: Object|null}} [options] - the collection's parsed JSON
  *   schema, which says which new values are dates (content-dates.js)
  */
-export function serializeMarkdown(body, data, originalRaw = null, { schema = null } = {}) {
+export async function serializeMarkdown(body, data, originalRaw = null, { schema = null } = {}) {
   const text = body || '';
   const schemas = schema ? [schema] : [];
   if (typeof originalRaw !== 'string') {
-    const intended = datesAsStored(undefined, data, schemas);
+    const intended = await datesAsStored(undefined, data, schemas);
     // Key by key, so a date-only Date is written date-only; the same text as
     // gray-matter's otherwise.
     const keyByKey = Object.keys(intended).length === 0
@@ -425,7 +425,7 @@ export function serializeMarkdown(body, data, originalRaw = null, { schema = nul
   }
   const originalData = original.data || {};
   noteDateOnlyText(originalData, String(original.matter || ''));
-  const intended = orderLike(originalData, datesAsStored(originalData, data, schemas));
+  const intended = orderLike(originalData, await datesAsStored(originalData, data, schemas));
   return firstFaithful([...preservingDocuments(original, originalRaw, intended, text), ...plainDocuments(intended, text)], intended, text);
 }
 

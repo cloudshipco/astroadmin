@@ -8,6 +8,7 @@
  * Nothing is guessed from a string that merely looks like a date.
  */
 
+import { askSchema } from './ask-schema.js';
 import { DATE_MARKER, DATE_TEXT_MARKER } from '../../ui/schema-markers.js';
 
 /**
@@ -150,8 +151,8 @@ function refusesDateText(node) {
  * lost (null or nothing), 2 made into something else (a .catch() default), 3
  * read as that date or kept as that text.
  */
-function readingOf(zodSchema, form, text, date) {
-  const result = zodSchema.safeParse(form);
+async function readingOf(zodSchema, form, text, date) {
+  const result = await askSchema(zodSchema, form);
   if (!result.success) return 0;
   const { data } = result;
   if (data === null || data === undefined) return 1;
@@ -161,13 +162,15 @@ function readingOf(zodSchema, form, text, date) {
 /**
  * Whether the site reads a date better unquoted (> 0) or as text (< 0), or
  * reads both alike (0). The site's own zod answers; its JSON Schema only where
- * there is none to ask, or it cannot answer at once (an async refinement).
+ * there is none to ask, or it does not answer (an async refinement rejects, or
+ * takes too long).
  */
-function gainOfDate(node, text, date) {
+async function gainOfDate(node, text, date) {
   const zodSchema = node?.[DATE_ZOD];
   if (zodSchema) {
     try {
-      return readingOf(zodSchema, new Date(date), text, date) - readingOf(zodSchema, text, text, date);
+      const [asDate, asText] = await Promise.all([new Date(date), text].map((form) => readingOf(zodSchema, form, text, date)));
+      return asDate - asText;
     } catch {
       // answered by the JSON Schema
     }
@@ -311,24 +314,26 @@ const isDate = (value) => value instanceof Date && !Number.isNaN(value.getTime()
  * @param {*} next
  * @param {Array<Object|null>} [schemas] - the JSON Schemas (the parser's) that
  *   may hold the value; empty when unknown, and then nothing new is converted
+ * @returns {Promise<*>}
  */
 export function datesAsStored(previous, next, schemas = []) {
   return withDates(originOf(previous), next, schemas, false);
 }
 
 /** @param {boolean} prepared - whether a z.preprocess() around it may turn date text into a Date */
-function withDates(origin, next, schemas, prepared) {
+async function withDates(origin, next, schemas, prepared) {
   if (Array.isArray(next) || isPlainObject(next)) {
     const holders = schemas.flatMap((schema) => schemasHolding(schema, next));
     const preparedHere = prepared || schemas.some(takesDateText);
     if (Array.isArray(next)) {
       const origins = originsOfItems(origin, next);
-      return next.map((item, index) => withDates(origins[index], item, schemasOfItem(holders, index), preparedHere));
+      return Promise.all(next.map((item, index) => withDates(origins[index], item, schemasOfItem(holders, index), preparedHere)));
     }
+    // At once, so a schema that never answers costs a save one time limit.
+    const values = await Promise.all(Object.entries(next).map(([key, value]) => (
+      withDates(originOfKey(origin, key), value, schemasOfKey(holders, key), preparedHere))));
     const restored = {};
-    for (const [key, value] of Object.entries(next)) {
-      setOwn(restored, key, withDates(originOfKey(origin, key), value, schemasOfKey(holders, key), preparedHere));
-    }
+    Object.keys(next).forEach((key, index) => setOwn(restored, key, values[index]));
     return restored;
   }
   if (typeof next !== 'string') return next;
@@ -339,7 +344,7 @@ function withDates(origin, next, schemas, prepared) {
 
   const date = dateFromText(next);
   if (!date) return next;
-  const gains = schemas.map((schema) => gainOfDate(schema, next, date));
+  const gains = await Promise.all(schemas.map((schema) => gainOfDate(schema, next, date)));
   if (isDate(stored)) return gains.length > 0 && gains.every((gain) => gain < 0) ? next : date;
   if (gains.length === 0) return next;
   if ((typeof stored === 'string' && dateFromText(stored)) || candidates.includes(next)) {
