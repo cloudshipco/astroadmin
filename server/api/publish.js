@@ -30,6 +30,7 @@ import { withCheckoutExclusive } from '../utils/checkout-lock.js';
 import { cleanChangedMedia } from '../utils/clean-changed-media.js';
 import { filterDriverInUse } from '../utils/filter-attributes.js';
 import { getAllowedGitPaths } from '../utils/git-paths.js';
+import { removePartialFiles } from '../utils/partial-files.js';
 import { makeWorktreeDir, removeOwnStaleWorktrees, removeWorktree, worktreeAdminDir } from '../utils/throwaway-worktree.js';
 import { FETCH_PROGRAMS, GIT_PASSED_ENVIRONMENT, NO_DIFF_PROGRAMS, PUSH_PROGRAMS, SIMPLE_GIT_UNSAFE, STATUS_OPTIONS, gitEnvironment, hardenedConfig } from '../utils/git-exec.js';
 
@@ -142,7 +143,7 @@ export function withGitLock(task) {
  */
 export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyIfCommitted = false, hasChanges = null } = {}) {
   const outcome = { blocked: false, blockedReason: null, conflict: false, localChanges: false, commitResult: null, mediaWarnings: [], pushed: false, pushError: null, check: null };
-  const prepared = await commitInCheckout(git, commit, {
+  const prepared = await commitInCheckout(fullConfig, git, commit, {
     rebase: (commitResult) => !(onlyIfCommitted && !commitResult),
     pushes: true,
     hasChanges,
@@ -184,7 +185,8 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
 }
 
 /**
- * In one exclusive checkout hold: refuse a checkout with a submodule, an
+ * In one exclusive checkout hold: delete what a server that stopped while
+ * writing a photo left (partial-files.js), refuse a checkout with a submodule, an
  * unfinished git operation or a repository whose files go through a git
  * filter, commit
  * (when `commit` is given) and, when `rebase(commitResult)` says so, rebase
@@ -193,9 +195,11 @@ export async function pushIfAstroAccepts(fullConfig, git, { commit = null, onlyI
  * `hasChanges`, a false from it ends there with no commit.
  * @returns {Promise<{blocked: boolean, blockedReason: 'submodules'|'filter'|'remote'|null, conflict: boolean, localChanges: boolean, ready: boolean, commitResult: object|null, mediaWarnings: import('../utils/clean-changed-media.js').MediaWarning[], upstream: {remote: string, ref: string}|null}>}
  */
-export function commitInCheckout(git, commit, { rebase = () => false, pushes = false, hasChanges = null } = {}) {
+export function commitInCheckout(fullConfig, git, commit, { rebase = () => false, pushes = false, hasChanges = null } = {}) {
+  const { projectRoot } = fullConfig.paths;
   return withCheckoutExclusive(async () => {
     const prepared = { blocked: false, blockedReason: null, conflict: false, localChanges: false, ready: false, commitResult: null, mediaWarnings: [], upstream: null };
+    await removePartialFiles(projectRoot);
     // First, before any git command that could look inside one: a
     // submodule is its own repository, with its own config and hooks, and
     // `git add` runs its filters. (The publish check refuses gitlinks too.)
@@ -244,11 +248,18 @@ export function commitInCheckout(git, commit, { rebase = () => false, pushes = f
       prepared.blockedReason = 'remote';
       return prepared;
     }
-    // The branch before the editor's commit: no known upstream value may
-    // reach past it (lastKnownBase).
-    const headBeforeCommit = await headCommit(git);
+    // What the upstream is known to have, read BEFORE the fetch moves
+    // anything and before the editor's commit: no known value may reach past
+    // that (lastKnownBase). One answer, for the photos and for the rebase.
+    const upstream = await findUpstream(git);
+    const known = upstream ? await knownUpstreamValues(git, upstream) : [];
+    const base = await lastKnownBase(git, await headCommit(git), known);
     if (commit) {
-      prepared.mediaWarnings = await cleanChangedMedia(git); // photos' locations (#105)
+      // Photos' locations (#105). A branch on none of the known values has
+      // parted from the last (the tracking ref): the rebase replays from there.
+      const partedAt = base || known.length === 0 ? base
+        : (await git.raw(['merge-base', 'HEAD', known.at(-1)]).catch(() => '')).trim() || null;
+      prepared.mediaWarnings = await cleanChangedMedia(git, { isPushed: upstream !== null, known, base: partedAt });
       try {
         prepared.commitResult = await commit();
       } catch (error) {
@@ -260,8 +271,8 @@ export function commitInCheckout(git, commit, { rebase = () => false, pushes = f
       }
     }
     if (!rebase(prepared.commitResult)) return prepared;
-    prepared.upstream = await findUpstream(git);
-    const synced = prepared.upstream ? await rebaseOntoUpstream(git, prepared.upstream, headBeforeCommit) : 'synced';
+    prepared.upstream = upstream;
+    const synced = upstream ? await rebaseOntoUpstream(git, upstream, base) : 'synced';
     if (synced === 'conflict') {
       prepared.conflict = true;
       return prepared;
@@ -377,14 +388,13 @@ async function gitPath(git, name) {
  * lands while the checkout moves.
  * @param {import('simple-git').SimpleGit} git
  * @param {{remote: string, ref: string}} upstream
- * @param {string|null} headBeforeCommit HEAD before this publish's commit
+ * @param {string|null} base what the upstream was last known to have that the
+ *   branch is on (lastKnownBase), read before this publish's commit
  * @returns {Promise<'synced'|'conflict'|'local-changes'>}
  */
-async function rebaseOntoUpstream(git, upstream, headBeforeCommit) {
+async function rebaseOntoUpstream(git, upstream, base) {
   const localHead = await headCommit(git);
   if (!localHead) return 'synced'; // an unborn branch has nothing to rebase
-  // What the upstream was known to be BEFORE this fetch moves anything.
-  const knownBefore = await knownUpstreamValues(git, upstream);
   let upstreamHead;
   try {
     await git.raw(['fetch', ...FETCH_PROGRAMS, '--no-tags', '--quiet', upstream.remote, upstream.ref]);
@@ -403,7 +413,6 @@ async function rebaseOntoUpstream(git, upstream, headBeforeCommit) {
   // date: an upstream REWOUND to an older commit is contained too, and
   // pushing the branch would put back what the rewind removed. So the
   // shortcut applies only while the known base is still upstream.
-  const base = await lastKnownBase(git, headBeforeCommit, knownBefore);
   const upstreamDropped = base !== null && !(await isAncestor(git, base, upstreamHead));
   if (!upstreamDropped && await isAncestor(git, upstreamHead, localHead)) {
     await recordUpstream(git, upstream, upstreamHead);
@@ -986,7 +995,8 @@ export async function publishHandler(req, res) {
       }
     }
 
-    // Build + deploy.
+    // Build + deploy. (Commit does this too, in its own hold.)
+    if (!gitEnabled) await withCheckoutExclusive(() => removePartialFiles(fullConfig.paths.projectRoot));
     let buildResult = null;
     let deployResult = null;
 

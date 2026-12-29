@@ -367,7 +367,7 @@ router.post('/commit', async (req, res) => {
     // (and rebased onto the upstream first, inside pushIfAstroAccepts).
     const outcome = await withGitLock(() => (fullConfig.git.autoPush
       ? pushIfAstroAccepts(fullConfig, git, { commit, onlyIfCommitted: true, hasChanges: () => hasConfiguredChanges(fullConfig, git) })
-      : commitInCheckout(git, commit)));
+      : commitInCheckout(fullConfig, git, commit)));
     const result = outcome.commitResult;
 
     if (outcome.blocked) {

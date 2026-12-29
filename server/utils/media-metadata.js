@@ -18,9 +18,16 @@
  * location looks like wherever it is. It has the last word on the whole file:
  * bytes that still look like one are never reported clean.
  *
+ * Best effort: it knows the forms cameras, phones, drones and common photo or
+ * video software write. One disguised (a photo percent-encoded in an SVG, or
+ * with its base64 written as character references) is not looked for.
+ *
  * The input is hostile: every length is checked against its container, no
  * structure is followed twice, nesting is capped, and all work (bytes read,
  * entries, boxes, extents) is charged to a budget proportional to the file.
+ * Memory too: parts are read one at a time, and where a list of them is
+ * needed it has a limit (hold), since a part can be two bytes of the file and
+ * a hundred in memory.
  *
  * Kept on purpose: orientation, ICC profile, artist, copyright, credit, and
  * everything else not named here.
@@ -37,6 +44,7 @@ const MAX_BOX_DEPTH = 10;
 const MAX_IFDS = 64;
 const MAX_INFLATED = 32 * 1024 * 1024;
 const EVIDENCE_BUDGET = 4 * 1024 * 1024;
+const MAX_HELD = 65536;
 
 /** The file is not what its structure says; never shown to an editor. */
 class MediaParseError extends Error {}
@@ -45,6 +53,12 @@ const fail = (reason) => {
 };
 // A RangeError is Buffer's own refusal of a read past the end.
 const isParseError = (error) => error instanceof MediaParseError || error instanceof RangeError;
+
+/** Add to a list of parts, up to far more than any real file has in one. */
+function hold(list, part) {
+  if (list.length >= MAX_HELD) fail('too many parts');
+  list.push(part);
+}
 
 const latin1 = (buffer, start, end) => buffer.toString('latin1', start, end);
 const startsWith = (buffer, start, end, text) => start + text.length <= end && latin1(buffer, start, start + text.length) === text;
@@ -444,6 +458,7 @@ function xmlNameKind(name, namespaces) {
   const colon = name.indexOf(':');
   if (colon < 1 || name.length > 100) return null;
   const prefix = name.slice(0, colon);
+  if (prefix === 'xmlns') return null; // declares one; names nothing
   const local = name.slice(colon + 1).toLowerCase();
   if (local.startsWith('gps')) return GPS_WITHOUT_LOCATION.test(local) ? null : 'location';
   if (local === 'latitude' || local === 'longitude' || local === 'absolutealtitude') return 'location';
@@ -469,9 +484,10 @@ const DATA_URL = /;\s*base64\s*,/gi;
  */
 function walkXml(walk, buffer, start, blockEnd) {
   walk.charge(blockEnd - start);
+  if (UTF16_START.test(latin1(buffer, start, Math.min(start + 2, blockEnd)))) return walkUtf16Xml(walk, buffer, start, blockEnd);
   let end = blockEnd;
   while (end > start && buffer[end - 1] === 0) end--; // padding
-  if (buffer.subarray(start, end).includes(0)) fail('UTF-16 XML');
+  if (buffer.subarray(start, end).includes(0)) fail('a zero in XML');
   const text = latin1(buffer, start, end);
   const namespaces = new Map();
   /** @type {Array<{name: string, start: number}>} */
@@ -500,8 +516,7 @@ function walkXml(walk, buffer, start, blockEnd) {
     for (const match of value.matchAll(DATA_URL)) {
       const dataStart = from + match.index + match[0].length;
       const dataEnd = base64End(buffer, start + dataStart, start + to) - start;
-      // Escaped digits (%2F) are not written back: hasLocationEvidence reads them.
-      if (dataEnd - dataStart >= 64 && !text.slice(dataStart, dataEnd).includes('%')) walkBase64(dataStart, dataEnd);
+      if (dataEnd - dataStart >= 64 && text[dataEnd] !== '%') walkBase64(dataStart, dataEnd); // %2B: not all of it
     }
     return undefined;
   };
@@ -549,8 +564,9 @@ function walkXml(walk, buffer, start, blockEnd) {
         if (!match) break;
         at = attributePattern.lastIndex;
         const value = match[2].slice(1, -1);
-        attributes.push({ name: match[1], value, start: at - match[0].trimStart().length, end: at });
+        hold(attributes, { name: match[1], value, start: at - match[0].trimStart().length, end: at });
         if (match[1].startsWith('xmlns:')) namespaces.set(match[1].slice(6), value);
+        if (namespaces.size > MAX_HELD) fail('too many namespaces');
       }
       while (/\s/.test(text[at] || '')) at++;
       const selfClosing = text[at] === '/';
@@ -579,6 +595,26 @@ function walkXml(walk, buffer, start, blockEnd) {
     }
   }
   if (open.length > 0) fail('unclosed XML tags');
+  return undefined;
+}
+
+/** A byte order mark, or a < two bytes wide. */
+const UTF16_START = /^(\xff\xfe|\xfe\xff|<\0|\0<)/;
+
+/** XML in UTF-16, read a byte a character; one Latin-1 lacks is read as `?`. */
+function walkUtf16Xml(walk, buffer, start, end) {
+  const low = buffer[start] === 0 || buffer[start] === 0xfe ? 1 : 0;
+  const narrow = Buffer.alloc((end - start) >> 1);
+  const read = (at) => (buffer[at + 1 - low] === 0 ? buffer[at + low] : 0x3f);
+  for (let index = 0; index < narrow.length; index++) narrow[index] = read(start + index * 2);
+  walk.part(narrow, 0, narrow.length, walkXml);
+  if (!walk.mutate) return;
+  for (let index = 0; index < narrow.length; index++) {
+    const at = start + index * 2;
+    if (narrow[index] === read(at)) continue;
+    buffer[at + low] = narrow[index];
+    buffer[at + 1 - low] = 0;
+  }
 }
 
 /**
@@ -588,38 +624,41 @@ function walkXml(walk, buffer, start, blockEnd) {
  */
 function walkEncodedText(walk, buffer, start, end, { isDigit, encoding, skipEntities = false }, walkDecoded) {
   walk.charge((end - start) * 2);
-  const positions = new Uint32Array(end - start);
-  let count = 0;
-  for (let at = start; at < end; at++) {
-    if (skipEntities && buffer[at] === 0x26) { // &#xA; between lines of base64
-      const semicolon = buffer.subarray(at, Math.min(at + 8, end)).indexOf(0x3b);
-      if (semicolon === -1) fail('a bare & in encoded data');
-      at += semicolon;
-    } else if (isDigit(buffer[at])) {
-      positions[count++] = at;
+  /** Call back with each digit's position, in order. */
+  const eachDigit = (visit) => {
+    for (let at = start; at < end; at++) {
+      if (skipEntities && buffer[at] === 0x26) { // &#xA; between lines of base64
+        const semicolon = buffer.subarray(at, Math.min(at + 8, end)).indexOf(0x3b);
+        if (semicolon === -1) fail('a bare & in encoded data');
+        at += semicolon;
+      } else if (isDigit(buffer[at])) {
+        visit(at);
+      }
     }
-  }
-  const digits = Buffer.alloc(count);
-  for (let index = 0; index < count; index++) digits[index] = buffer[positions[index]];
-  const decoded = Buffer.from(digits.toString('latin1'), encoding);
+  };
+  const digits = Buffer.alloc(end - start);
+  let count = 0;
+  eachDigit((at) => { digits[count++] = buffer[at]; });
+  const decoded = Buffer.from(digits.toString('latin1', 0, count), encoding);
   const before = walk.mutate ? Buffer.from(decoded) : decoded;
   walk.part(decoded, 0, decoded.length, walkDecoded);
   if (!walk.mutate || decoded.equals(before)) return;
-  const encoded = decoded.toString(encoding);
-  for (let index = 0; index < count && index < encoded.length && encoded[index] !== '='; index++) {
-    buffer[positions[index]] = encoded.charCodeAt(index);
-  }
+  const encoded = decoded.toString(encoding).replace(/=+$/, '');
+  let index = 0;
+  eachDigit((at) => {
+    if (index < encoded.length) buffer[at] = encoded.charCodeAt(index++);
+  });
 }
 
 const isBase64Digit = (byte) => (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a)
   || (byte >= 0x61 && byte <= 0x7a) || byte === 0x2b || byte === 0x2f;
-/** Where a run of base64 ends: line breaks, padding and escapes (&#10;, %2B) belong to it. */
+/** Where a run of base64 ends: line breaks, padding and escapes (&#10;) belong to it. */
 function base64End(buffer, start, end) {
   let at = start;
   while (at < end && (isBase64Digit(buffer[at]) || BASE64_FILLER.has(buffer[at]))) at++;
   return at;
 }
-const BASE64_FILLER = new Set(Buffer.from(' \t\r\n=&#;%'));
+const BASE64_FILLER = new Set(Buffer.from(' \t\r\n=&#;'));
 const isHexDigit = (byte) => (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x46) || (byte >= 0x61 && byte <= 0x66);
 
 // --- A metadata block of any of the above --------------------------------------
@@ -627,7 +666,7 @@ const isHexDigit = (byte) => (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && 
 const XMP_HEADER = 'http://ns.adobe.com/xap/1.0/\0';
 const EXTENDED_XMP_HEADER = 'http://ns.adobe.com/xmp/extension/\0';
 const PHOTOSHOP_HEADER = 'Photoshop 3.0\0';
-const looksLikeXml = (buffer, start, end) => /^(\xef\xbb\xbf)?\s*</.test(latin1(buffer, start, Math.min(start + 64, end)));
+const looksLikeXml = (buffer, start, end) => /^(\xef\xbb\xbf|\xff\xfe|\xfe\xff)?[\s\0]*</.test(latin1(buffer, start, Math.min(start + 64, end)));
 
 function walkProfile(walk, buffer, start, end) {
   if (startsWith(buffer, start, end, 'Exif\0') && isTiffHeader(buffer, start + 6, end)) return walkTiff(walk, buffer, start + 6, end);
@@ -675,17 +714,18 @@ function walkJpeg(walk, buffer, start, end) {
       const guidAt = dataStart + EXTENDED_XMP_HEADER.length;
       const guid = latin1(buffer, guidAt, guidAt + 32);
       if (!extendedXmp.has(guid)) extendedXmp.set(guid, []);
-      extendedXmp.get(guid).push({ start: dataStart, end: segmentEnd });
+      if (extendedXmp.size > MAX_IFDS) fail('too many extended XMP packets');
+      hold(extendedXmp.get(guid), { start: dataStart, end: segmentEnd });
     } else if (marker === 0xe1 && startsWith(buffer, dataStart, segmentEnd, 'Exif\0') && isTiffHeader(buffer, dataStart + 6, segmentEnd)) {
-      exifBlocks.push([[dataStart + 6, segmentEnd]]);
+      hold(exifBlocks, [[dataStart + 6, segmentEnd]]);
     } else if (marker === 0xe1 && startsWith(buffer, dataStart, segmentEnd, 'Exif\0') && exifBlocks.length > 0) {
       // No header of its own: a block over 64 KB, going on from the last segment.
-      exifBlocks[exifBlocks.length - 1].push([Math.min(dataStart + 6, segmentEnd), segmentEnd]);
+      hold(exifBlocks[exifBlocks.length - 1], [Math.min(dataStart + 6, segmentEnd), segmentEnd]);
     } else if (marker === 0xe1) {
-      if (startsWith(buffer, dataStart, segmentEnd, XMP_HEADER)) xmpPackets.push([dataStart, segmentEnd]);
+      if (startsWith(buffer, dataStart, segmentEnd, XMP_HEADER)) hold(xmpPackets, [dataStart, segmentEnd]);
       walk.part(buffer, dataStart, segmentEnd, walkProfile);
     } else if (marker === 0xed && startsWith(buffer, dataStart, segmentEnd, PHOTOSHOP_HEADER)) {
-      photoshop.push([dataStart + PHOTOSHOP_HEADER.length, segmentEnd]);
+      hold(photoshop, [dataStart + PHOTOSHOP_HEADER.length, segmentEnd]);
     } else if ((marker >= 0xe0 && marker <= 0xef) || marker === 0xfe) {
       walk.keepUnknown(buffer, at - 1, segmentEnd);
     } else {
@@ -855,7 +895,7 @@ function walkPngText(walk, buffer, type, chunkStart, dataStart, dataEnd) {
     }
   }
   if (textStart > dataEnd) return walk.keepUnknown(buffer, dataStart, dataEnd);
-  const kind = xmlNameKind(keyword, new Map());
+  const kind = xmlNameKind(/^\w+$/.test(keyword) ? `png:${keyword}` : keyword, new Map());
   const isXmp = keyword === 'XML:com.adobe.xmp';
   const isRawProfile = keyword.startsWith('Raw profile type ');
   const isKnown = Boolean(kind) || isXmp || isRawProfile;
@@ -884,7 +924,9 @@ function walkPngText(walk, buffer, type, chunkStart, dataStart, dataEnd) {
   // Paid for by the cap above, not by the size of the compressed file.
   walk.budget += 12 * text.length;
   if (!isKnown) {
+    // With its keyword, as an uncompressed one is searched.
     walk.keep(buffer, textStart, dataEnd);
+    text = Buffer.concat([buffer.subarray(dataStart, dataStart + keywordLength + 1), text]);
     return walk.search(text, 0, text.length);
   }
   const before = walk.mutate ? Buffer.from(text) : text;
@@ -892,7 +934,7 @@ function walkPngText(walk, buffer, type, chunkStart, dataStart, dataEnd) {
   if (text.equals(before)) return;
   if (walk.nesting > 0) fail('an embedded PNG that would change length');
   const data = Buffer.concat([buffer.subarray(dataStart, textStart), zlib.deflateSync(text)]);
-  walk.replacements.push({ start: chunkStart, end: dataEnd + 4, bytes: pngChunk(type, data) });
+  hold(walk.replacements, { start: chunkStart, end: dataEnd + 4, bytes: pngChunk(type, data) });
 }
 
 /** ImageMagick's way of keeping a profile in PNG text: a name, a length, then hex. */
@@ -934,13 +976,13 @@ function walkGif(walk, buffer, start, end) {
     walk.keep(buffer, keptTo, position);
     keptTo = position;
   };
-  /** The sub-blocks at a position: their data, and where the zero after them ends. */
-  const subBlocks = (from) => {
+  /** The sub-blocks at a position: their data, if it is wanted, and where the zero after them ends. */
+  const subBlocks = (from, isText) => {
     const ranges = [];
     let position = from;
     while (position < end && buffer[position] !== 0) {
       walk.charge(16);
-      ranges.push([position + 1, position + 1 + buffer[position]]);
+      if (isText) hold(ranges, [position + 1, position + 1 + buffer[position]]);
       position += 1 + buffer[position];
     }
     return position < end ? { ranges, end: position + 1 } : null;
@@ -963,9 +1005,9 @@ function walkGif(walk, buffer, start, end) {
     if (!isExtension && introducer !== 0x2c) break;
     if (!isExtension && at + 11 > end) break;
     walk.charge(64); // for a file of nothing but empty comments
-    const blocks = subBlocks(isExtension ? at + 2 : at + 11 + colourTableLength(buffer[at + 9]));
-    if (!blocks) break;
     const isText = isExtension && (buffer[at + 1] === 0xff || buffer[at + 1] === 0xfe);
+    const blocks = subBlocks(isExtension ? at + 2 : at + 11 + colourTableLength(buffer[at + 9]), isText);
+    if (!blocks) break;
     // An application extension's first sub-block names the application.
     const data = buffer[at + 1] === 0xff ? blocks.ranges.slice(1) : blocks.ranges;
     if (isText && data.length > 0) {
@@ -1032,7 +1074,7 @@ function childBoxes(walk, buffer, start, end, { keepRemainder = true } = {}) {
     const box = at + 4 <= end && buffer.readUInt32BE(at) === 0 ? null : readBox(buffer, at, end);
     if (!box) break;
     if (box.end > end) fail('a box runs past its container');
-    boxes.push(box);
+    hold(boxes, box);
     at = box.end;
   }
   if (keepRemainder) walk.keepUnknown(buffer, at, end);
@@ -1064,7 +1106,7 @@ function walkBoxes(walk, buffer, start, end) {
       if (box.type !== 'mdat') break; // not a box: a manufacturer's trailer
       box.end = end; // cut short: players show what there is
     }
-    if (box.type === 'mdat') mediaData.push([box.start, box.end]);
+    if (box.type === 'mdat') hold(mediaData, [box.start, box.end]);
     else if (!KNOWN_FILE_BOXES.has(box.type)) {
       // `mpvd` (a motion photo's video in a HEIC), or a manufacturer's own.
       walk.keep(buffer, box.at, box.start);
@@ -1238,7 +1280,7 @@ function walkItems(walk, buffer, infoBox, locationBox, dataBox, file) {
       for (const [start, end] of ranges) walk.keep(buffer, start, end);
       continue;
     }
-    if (method === 0) file.itemRanges.push(...ranges);
+    if (method === 0) for (const range of ranges) hold(file.itemRanges, range);
     withGathered(walk, buffer, ranges, (gathered) => {
       // An Exif item starts with how far on its TIFF header is.
       const tiffAt = kind === 'Exif' && gathered.length >= 4 ? 4 + gathered.readUInt32BE(0) : 0;
@@ -1281,16 +1323,16 @@ function readElement(buffer, at, end) {
   return { id: buffer.readUIntBE(at, idLength), at, start, end: unknown ? end : start + size, unknown };
 }
 
-function elementsIn(walk, buffer, start, end) {
-  const elements = [];
+/** The elements inside one, read one at a time. */
+function* elementsIn(walk, buffer, start, end) {
   for (let at = start; at < end;) {
-    walk.charge(16);
+    walk.charge(64); // no real file is made of two-byte elements
     const element = readElement(buffer, at, end);
     if (element.unknown && element.id === EBML.CLUSTER) {
       // A live recording's cluster ends where the next top-level element starts.
       let inside = element.start;
       while (inside < end) {
-        walk.charge(16);
+        walk.charge(64);
         const child = readElement(buffer, inside, end);
         if (TOP_LEVEL_EBML.has(child.id)) break;
         if (child.unknown) fail('an EBML element of unknown size');
@@ -1300,10 +1342,9 @@ function elementsIn(walk, buffer, start, end) {
     } else if (element.unknown && element.id !== EBML.SEGMENT) {
       fail('an EBML element of unknown size');
     }
-    elements.push(element);
+    yield element;
     at = element.end;
   }
-  return elements;
 }
 
 /** Turn an element into Void, which every reader skips. */
@@ -1351,11 +1392,15 @@ function walkTag(walk, buffer, parent, containers, depth) {
       walk.keep(buffer, element.at, element.end);
       continue;
     }
-    const parts = elementsIn(walk, buffer, element.start, element.end);
-    const name = parts.find((part) => part.id === EBML.TAG_NAME);
-    const kind = name ? mediaKeyKind(latin1(buffer, name.start, Math.min(name.end, name.start + 201)).replace(/\0+$/, '')) : null;
-    const hasValue = parts.some((part) => [EBML.TAG_STRING, EBML.TAG_BINARY, EBML.SIMPLE_TAG].includes(part.id)
-      && !isBlank(buffer, part.start, part.end));
+    let kind = null;
+    let hasValue = false;
+    for (const part of elementsIn(walk, buffer, element.start, element.end)) {
+      if (part.id === EBML.TAG_NAME) {
+        kind ??= mediaKeyKind(latin1(buffer, part.start, Math.min(part.end, part.start + 201)).replace(/\0+$/, ''));
+      } else if ([EBML.TAG_STRING, EBML.TAG_BINARY, EBML.SIMPLE_TAG].includes(part.id)) {
+        hasValue ||= !isBlank(buffer, part.start, part.end);
+      }
+    }
     if (kind && hasValue) {
       walk.found.add(kind);
       voidElement(walk, buffer, element);
@@ -1397,27 +1442,25 @@ function walkMedia(walk, buffer, start, end) {
 
 // --- What a location looks like, wherever it is ----------------------------------------
 
-// Letters may have a zero between them (UTF-16).
-const spaced = (word) => [...word].join('\\0?');
 /** A property's name is enough in bytes nobody could parse. */
 const LOCATION_NAME = new RegExp([
   'GPSLatitude', 'GPSLongitude', 'GPSCoordinates', 'geo:lat', 'location.ISO6709',
   'Iptc4xmpExt:Location', 'Iptc4xmpCore:Location', 'photoshop:City',
-].map((name) => spaced(name).replaceAll('.', '\\.')).join('|'), 'i');
+].map((name) => name.replaceAll('.', '\\.')).join('|'), 'i');
 
 /** Whether bytes that could not be parsed as their format name a location. */
 const hasNamedLocation = (buffer, start, end) => end - start >= 8 && LOCATION_NAME.test(latin1(buffer, start, end));
 
 /** Anywhere else, and in a cleaned file, a name counts only with its value. */
 const LOCATED_TEXT = new RegExp([
-  `(?:${['GPSLatitude', 'GPSLongitude', 'GPSCoordinates', 'GPSPosition'].map(spaced).join('|')})[^a-z0-9<]{1,10}\\d`,
+  '(?:GPSLatitude|GPSLongitude|GPSCoordinates|GPSPosition)[^a-z0-9<]{1,10}\\d',
   ':(?:gps)?(?:latitude|longt?itude)\\s*(?:=\\s*["\']|>)\\s*[+-]?\\d',
   'geo:(?:lat|long?)\\s*(?:=\\s*["\']|>)\\s*[+-]?\\d',
   `(?:${[
     'photoshop:City', 'photoshop:State', 'photoshop:Country', ...['Ext', 'Core'].flatMap((schema) => [
       'City', 'Sublocation', 'ProvinceState', 'CountryName', 'LocationName', 'Location',
     ].map((name) => `Iptc4xmp${schema}:${name}`)),
-  ].map(spaced).join('|')})[\\s\\0]*(?:=[\\s\\0]*["'][\\s\\0]*[^\\s\\0"']|>[\\s\\0]*[^\\s\\0<])`,
+  ].join('|')})\\s*(?:=\\s*["']\\s*[^\\s"']|>\\s*[^\\s<])`,
   '\\xa9xyz[\\s\\S]{4}[+-]\\d', // MP4's place
   // ISO 6709, as phones write it: +12.3456-098.7654/
   '[+-]\\d{2,6}\\.\\d{3,9}[+-]\\d{3,7}\\.\\d{3,9}(?:[+-]\\d{1,6}(?:\\.\\d{1,9})?)?(?:CRS\\w{1,20})?/',
@@ -1458,53 +1501,18 @@ function hasIptcPlace(buffer, start, end) {
   }
 }
 
-/** Files written as text inside other files: base64 in XML, hex in PNG text. */
-const ENCODED_FILE = /;\s{0,20}[bB][aA][sS][eE]64\s{0,20},|[>"']\s{0,20}(?=\/9j\/|iVBORw|UklGR|AAAA.{4}0eX)|(Raw profile type )/g;
-const MAX_ENCODED_DEPTH = 3;
-
-/** @param {{left: number}} budget */
-function hasEncodedLocation(buffer, start, end, budget, depth) {
-  if (depth >= MAX_ENCODED_DEPTH) return false;
-  const text = latin1(buffer, start, end);
-  ENCODED_FILE.lastIndex = 0;
-  const found = [];
-  for (let match = ENCODED_FILE.exec(text); match; match = ENCODED_FILE.exec(text)) {
-    const from = match.index + match[0].length;
-    let decoded;
-    if (match[1]) {
-      const header = /^\w{1,20}[\0\s]{1,20}(?:\w{1,20}\s{1,20})?\d{1,10}\s/.exec(text.slice(from, from + 100));
-      if (!header) continue;
-      const digitsAt = from + header[0].length;
-      let to = digitsAt;
-      while (to < text.length && (isHexDigit(buffer[start + to]) || /\s/.test(text[to]))) to++;
-      decoded = Buffer.from(text.slice(digitsAt, to).replace(/\s+/g, ''), 'hex');
-      ENCODED_FILE.lastIndex = Math.max(to, from);
-    } else {
-      const to = base64End(buffer, start + from, end) - start;
-      const digits = text.slice(from, to).replace(/&[^;]{0,8};/g, '')
-        .replace(/%([0-9a-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
-      decoded = Buffer.from(digits, 'base64');
-      ENCODED_FILE.lastIndex = Math.max(to, from);
-    }
-    if (decoded.length >= 32) found.push(decoded);
-  }
-  // Afterwards: the search below uses the same pattern object.
-  return found.some((decoded) => hasLocationEvidence(decoded, 0, decoded.length, budget, depth + 1));
-}
-
 /**
  * Whether bytes hold a location in any form this module knows, whatever the
  * file's structure says about them. It must not see one in image data: every
  * form is long enough not to turn up by chance.
  * @param {{left: number}} [budget] - shared by a walk's calls
  */
-function hasLocationEvidence(buffer, start, end, budget = { left: EVIDENCE_BUDGET }, depth = 0) {
+function hasLocationEvidence(buffer, start, end, budget = { left: EVIDENCE_BUDGET }) {
   if (end - start < 8) return false;
   return LOCATED_TEXT.test(latin1(buffer, start, end))
     || hasLociBox(buffer, start, end)
     || hasIptcPlace(buffer.subarray(0, end), start, end)
-    || hasExifPosition(buffer, start, end, budget)
-    || hasEncodedLocation(buffer, start, end, budget, depth);
+    || hasExifPosition(buffer, start, end, budget);
 }
 
 /** An EXIF block with a position. */
@@ -1536,7 +1544,8 @@ const looksLocated = (buffer) => hasNamedLocation(buffer, 0, buffer.length) || h
 
 // Drones and dash cams write the position as subtitles, in the video's data:
 // GPS(98.7654,-12.3456,16), [latitude: 12.3456] [longitude: 98.7654], N12.3456 W98.7654.
-// The word GPS alone, or one number after it, is not a position.
+// The word GPS alone, or one number after it, is not a position; nor are two
+// numbers with nothing to say that they are one.
 const DEGREES = '[+-]?\\d{1,3}\\.\\d{3,12}';
 const BETWEEN = '[\\s,;/|]{1,4}';
 const LATITUDE_FIELD = `\\blat(?:itude)?[^\\w\\n]{1,6}${DEGREES}`;
@@ -1551,8 +1560,8 @@ const POSITION_CAPTION = new RegExp([
   `\\d\\.\\d{3,12}(?:${DEGREE_SIGN})?\\s?[NS]${BETWEEN}\\d{1,3}\\.\\d{3,12}(?:${DEGREE_SIGN})?\\s?[EW]\\b`,
   // Degrees, minutes and seconds: 12 20'44"S 98 45'55"W, with degree signs
   `\\d${DEGREE_SIGN}\\d{1,2}[^\\w\\n]{1,4}(?:\\d{1,2}(?:\\.\\d{1,6})?[^\\w\\n]{1,4})?[NS][^\\w\\n]{1,4}\\d{1,3}${DEGREE_SIGN}\\d`,
-  // A bare pair, to a metre or so.
-  '(?<![\\d.])[+-]?\\d{1,3}\\.\\d{5,12}\\s?,\\s?[+-]?\\d{1,3}\\.\\d{5,12}(?![\\d.])',
+  // NMEA, as a GPS receiver writes it: 1220.74068,S,09845.92592,W
+  '\\d{4}\\.\\d{3,8},[NS],\\d{5}\\.\\d{3,8},[EW]',
 ].join('|'), 'gi');
 
 /** In every caption above, and hardly ever in video: only text around one is read closely. */
@@ -1560,12 +1569,21 @@ const DEGREES_START = /\d\.\d{3}|\xb0\s?\d/g;
 const CAPTION_REACH = 120;
 const MAX_CAPTION_TEXT = 2 * 1024 * 1024;
 
-/** Whether a video's data holds a subtitle that says where. 0.000, 0.000 is a receiver with no fix. */
+/** Whether a caption's two numbers can be degrees, either first. 0.000, 0.000 is a receiver with no fix. */
+function isOnEarth(caption) {
+  if (!/[1-9]/.test(caption)) return false;
+  if (/,[NS],/i.test(caption)) return true; // NMEA: degrees and minutes in one
+  const numbers = caption.match(/\d+(?:\.\d+)?/g).map(Number);
+  const pair = [numbers[0], numbers.at(-1)];
+  return Math.min(...pair) <= 90 && Math.max(...pair) <= 180;
+}
+
+/** Whether a video's data holds a subtitle that says where. */
 function hasPositionCaption(buffer, start, end) {
   const text = latin1(buffer, start, end);
   const saysWhere = (from, to) => {
     for (const [caption] of text.slice(from, to).matchAll(POSITION_CAPTION)) {
-      if (/[1-9]/.test(caption)) return true;
+      if (isOnEarth(caption)) return true;
     }
     return false;
   };

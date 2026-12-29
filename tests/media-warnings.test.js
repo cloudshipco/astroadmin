@@ -180,7 +180,11 @@ try {
     assert.deepEqual(await panel.locator('li').allTextContents(), ['public/images/stuck.jpg still records where it was taken, and that could not be removed.']);
     assert.ok(await onTop(panel));
     const committed = git('cat-file', 'blob', 'HEAD:public/images/cleanable.jpg');
-    assert.ok(!findLocation(committed).location, 'the committed photo has no location');
+    assert.equal(committed.length, located.length);
+    assert.deepEqual(findLocation(committed), { location: false, parsed: true, kinds: [] }, 'the committed photo has no location');
+    const pixelsOf = (bytes) => sharp(bytes).raw().toBuffer();
+    assert.ok((await pixelsOf(committed)).equals(await pixelsOf(located)), 'and is the same picture');
+    assert.ok(fs.readFileSync(path.join(projectRoot, 'public/images/cleanable.jpg')).equals(committed));
     assert.equal(git('cat-file', 'blob', 'HEAD:public/images/stuck.jpg').equals(stuck), true);
   });
 } finally {

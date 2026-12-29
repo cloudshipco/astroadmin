@@ -11,8 +11,8 @@ import fs from 'fs/promises';
 import { config, getConfig } from '../config.js';
 import { loadSchemas } from '../utils/collections.js';
 import { withCheckoutWrite } from '../utils/checkout-lock.js';
-import { partialPathFor } from '../utils/clean-changed-media.js';
 import { cleanMedia } from '../utils/media-metadata.js';
+import { installFile } from '../utils/partial-files.js';
 import { isPlainObject } from '../utils/plain-object.js';
 import { CROP_SIDES, parseCrop } from '../../components/crop.js';
 import {
@@ -658,26 +658,15 @@ router.get('/', async (req, res) => {
  * Upload a new image
  */
 /**
- * Move a complete upload from its temporary folder into the site: copied to a
- * hidden name beside its destination, then renamed (the temporary folder can
- * be on another filesystem, where a rename fails), all inside a checkout hold.
- * If the server stops in between, the next publish deletes the hidden copy.
- * `cleaned`, when there is one, is stored instead of the uploaded bytes.
+ * Move a complete upload from its temporary folder into the site, in one step
+ * (installFile: that folder can be on another filesystem), inside a checkout
+ * hold. `cleaned`, when there is one, is stored instead of the uploaded bytes.
  */
 async function installUpload(uploadedPath, directory, filename, cleaned) {
   const targetPath = path.join(directory, filename);
   await assertImageInside(directory, targetPath);
-  const partialPath = partialPathFor(targetPath, 'uploading');
-  await withCheckoutWrite(async () => {
-    try {
-      if (cleaned) await fs.writeFile(partialPath, cleaned, { flag: 'wx' });
-      else await fs.copyFile(uploadedPath, partialPath, fs.constants.COPYFILE_EXCL);
-      await fs.rename(partialPath, targetPath);
-    } catch (error) {
-      await fs.rm(partialPath, { force: true });
-      throw error;
-    }
-  });
+  await withCheckoutWrite(() => installFile(config.paths.projectRoot, targetPath, (partialPath) => (
+    cleaned ? fs.writeFile(partialPath, cleaned) : fs.copyFile(uploadedPath, partialPath))));
 }
 
 router.post('/', upload, async (req, res, next) => {

@@ -9,12 +9,11 @@
  * 2. A record the admin left behind (its directory under the system
  *    temporary directory, named astroadmin-view-/-rebase-/-check-, gone) is
  *    removed; a record of ours whose directory still exists (another
- *    process's check in progress) is not, unless it is over a day old, in
- *    the temporary directory or where the publish check works beside the
- *    checkout (the user's cache directory, the git directory), which nothing
- *    else sweeps. A folder of another name there is never touched, nor one
- *    of ours by name that is not empty and not exactly a worktree its
- *    repository knows, nor a locked one.
+ *    process's check in progress) is not. No directory is deleted, however
+ *    old and whatever its name, in any place the admin makes them (the
+ *    temporary directory, the user's cache directory, the git directory):
+ *    a sweep of those by name and age deleted a person's drafts, in this
+ *    repository's worktrees and another's.
  * 3. After a publish, none of the admin's worktrees remain registered.
  * 4. Config that only linked worktrees see and that git cannot read (an
  *    includeIf on the git directory naming a broken file) refuses the
@@ -70,6 +69,8 @@ git(tempRoot, 'clone', '-q', remote, developer);
 git(developer, 'config', 'user.name', 'Developer');
 git(developer, 'config', 'user.email', 'developer@example.com');
 
+/** Folders made in the system's temporary directory. */
+const outsideTempRoot = [];
 const recordsDir = path.join(checkout, '.git', 'worktrees');
 const records = () => (fs.existsSync(recordsDir) ? fs.readdirSync(recordsDir).sort() : []);
 const recordPointingAt = (dir) => records().find((id) => fs.readFileSync(path.join(recordsDir, id, 'gitdir'), 'utf-8').trim().startsWith(dir));
@@ -109,57 +110,28 @@ try {
   const inUse = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'astroadmin-check-')));
   git(checkout, 'worktree', 'add', '-q', '--detach', path.join(inUse, 'worktree'), 'HEAD');
 
-  // Abandoned: made two days ago by a process that stopped, still on disk in
-  // each place the admin makes them.
+  // Two days old, under the admin's names, in each place it makes worktrees:
+  // a branch-attached worktree holding a draft, of this repository and of
+  // another, and a plain folder and an empty one.
   const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
-  const inCache = path.join(process.env.XDG_CACHE_HOME, 'astroadmin', 'worktrees');
-  const inGitDirectory = path.join(checkout, '.git', 'astroadmin', 'worktrees');
-  const abandoned = [fs.realpathSync(os.tmpdir()), inCache, inGitDirectory].map((root) => {
+  const old = [fs.realpathSync(os.tmpdir()), path.join(process.env.XDG_CACHE_HOME, 'astroadmin', 'worktrees'), path.join(checkout, '.git', 'astroadmin', 'worktrees')].flatMap((root, index) => {
     fs.mkdirSync(root, { recursive: true });
-    const directory = fs.mkdtempSync(path.join(root, 'astroadmin-check-'));
-    git(checkout, 'worktree', 'add', '-q', '--detach', path.join(directory, 'worktree'), 'HEAD');
-    fs.utimesSync(directory, twoDaysAgo, twoDaysAgo);
-    return directory;
+    const [ours, theirs, plain, empty] = ['check', 'rebase', 'view', 'check'].map((kind) => fs.mkdtempSync(path.join(root, `astroadmin-${kind}-`)));
+    for (const [directory, repository] of [[ours, checkout], [theirs, developer]]) {
+      git(repository, 'worktree', 'add', '-q', '-b', `draft-${index}`, path.join(directory, 'worktree'), 'HEAD');
+      writeFile(directory, 'worktree/draft.md', 'mine');
+    }
+    writeFile(plain, 'worktree/draft.md', 'mine');
+    for (const directory of [ours, theirs, plain, empty]) fs.utimesSync(directory, twoDaysAgo, twoDaysAgo);
+    return [{ directory: ours, isRecorded: true }, { directory: theirs }, { directory: plain }, { directory: empty, isEmpty: true }];
   });
-  const recent = path.join(inCache, 'astroadmin-check-recent');
-  const notOurs = path.join(inCache, 'something-else');
-  for (const directory of [recent, notOurs]) fs.mkdirSync(directory);
-  // Ours by name and age only.
-  const old = (name) => {
-    const directory = path.join(inCache, `astroadmin-check-${name}`);
-    fs.mkdirSync(directory);
-    return directory;
-  };
-  const empty = old('empty');
-  const notes = old('notes');
-  writeFile(notes, 'notes.txt', 'mine');
-  const alongside = old('alongside');
-  git(checkout, 'worktree', 'add', '-q', '--detach', path.join(alongside, 'worktree'), 'HEAD');
-  writeFile(alongside, 'notes.txt', 'mine');
-  const locked = old('locked');
-  git(checkout, 'worktree', 'add', '-q', '--detach', path.join(locked, 'worktree'), 'HEAD');
-  git(checkout, 'worktree', 'lock', path.join(locked, 'worktree'));
-  const plainFolder = old('plain');
-  writeFile(plainFolder, 'worktree/notes.txt', 'mine');
-  const clone = old('clone');
-  git(clone, 'clone', '-q', remote, 'worktree');
-  const linked = old('linked');
-  fs.symlinkSync(path.join(locked, 'worktree'), path.join(linked, 'worktree'));
-  // A copy of a worktree: its record names the original.
-  const copied = old('copied');
-  fs.cpSync(path.join(locked, 'worktree'), path.join(copied, 'worktree'), { recursive: true });
-  const otherRecord = path.join(tempRoot, 'gone', 'worktrees', 'worktree9');
-  const orphan = old('orphan');
-  writeFile(orphan, 'worktree/.git', `gitdir: ${otherRecord}\n`);
-  const kept = [notes, alongside, locked, plainFolder, clone, linked, copied, orphan];
-  for (const directory of [notOurs, empty, ...kept]) fs.utimesSync(directory, twoDaysAgo, twoDaysAgo);
+  outsideTempRoot.push(leftover, inUse, ...old.map(({ directory }) => directory));
 
   await check('control: the records are registered before the publish', async () => {
     assert.ok(recordPointingAt(foreignDir), records().join(', '));
     assert.ok(recordPointingAt(leftover), records().join(', '));
     assert.ok(recordPointingAt(inUse), records().join(', '));
-    for (const directory of abandoned) assert.ok(recordPointingAt(directory), `${directory}: ${records().join(', ')}`);
-    assert.equal(records().length, 8, records().join(', '));
+    assert.equal(records().length, 6, records().join(', '));
   });
 
   developerPushes('developer');
@@ -185,32 +157,21 @@ try {
     assert.ok(recordPointingAt(inUse), records().join(', '));
   });
 
-  await check('worktrees of the admin\'s abandoned over a day ago are removed, with their records, and nothing else is', async () => {
-    for (const directory of abandoned) {
-      assert.equal(fs.existsSync(directory), false, `still there: ${directory}`);
-      assert.equal(recordPointingAt(directory), undefined, records().join(', '));
-    }
-    assert.ok(!fs.existsSync(empty), 'an empty one goes too');
-    assert.ok(fs.existsSync(recent) && fs.existsSync(notOurs));
-  });
-
-  await check('an old folder that only has the name is not deleted, nor a locked worktree', async () => {
-    assert.deepEqual(kept.filter((directory) => !fs.existsSync(directory)).map((directory) => path.basename(directory)), []);
-    assert.equal(fs.readFileSync(path.join(notes, 'notes.txt'), 'utf-8'), 'mine');
-    for (const directory of [locked, alongside]) {
-      assert.ok(fs.existsSync(path.join(directory, 'worktree', 'a.md')), directory);
-      assert.ok(recordPointingAt(directory), records().join(', '));
+  await check('an old directory is never deleted for its name: a draft in it survives', async () => {
+    for (const { directory, isRecorded, isEmpty } of old) {
+      assert.ok(fs.existsSync(directory), directory);
+      if (!isEmpty) assert.equal(fs.readFileSync(path.join(directory, 'worktree', 'draft.md'), 'utf-8'), 'mine');
+      if (isRecorded) assert.ok(recordPointingAt(directory), records().join(', '));
     }
   });
 
   await check('none of the worktrees the publish added is still registered', async () => {
     const listing = git(checkout, 'worktree', 'list', '--porcelain');
-    const ours = listing.split('\n').filter((line) => line.startsWith('worktree ') && /astroadmin-(view|rebase|check)-/.test(line) && ![inUse, locked, alongside].some((directory) => line.includes(path.basename(directory))));
+    const ours = listing.split('\n').filter((line) => line.startsWith('worktree ') && /astroadmin-(view|rebase|check)-/.test(line) && ![inUse, ...old.map(({ directory }) => directory)].some((directory) => line.includes(path.basename(directory))));
     assert.deepEqual(ours, []);
-    assert.equal(records().length, 4, records().join(', '));
+    assert.equal(records().length, 5, records().join(', '));
   });
-  git(checkout, 'worktree', 'unlock', path.join(locked, 'worktree'));
-  for (const directory of [locked, alongside]) git(checkout, 'worktree', 'remove', '--force', path.join(directory, 'worktree'));
+  for (const { directory, isRecorded } of old) if (isRecorded) git(checkout, 'worktree', 'remove', '--force', path.join(directory, 'worktree'));
   git(checkout, 'worktree', 'remove', '--force', path.join(inUse, 'worktree'));
   fs.rmSync(inUse, { recursive: true, force: true });
 
@@ -242,6 +203,6 @@ try {
 } catch (error) {
   await check('the file ran to its end', () => { throw error; });
 } finally {
-  fs.rmSync(tempRoot, { recursive: true, force: true });
+  for (const directory of [tempRoot, ...outsideTempRoot]) fs.rmSync(directory, { recursive: true, force: true });
 }
 finish();

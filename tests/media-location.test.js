@@ -7,16 +7,19 @@
  *
  * What was pushed is read from the bare remote, not from the checkout.
  *
- * Also: the hidden copies a stopped server left beside a photo are deleted,
- * never committed; and a commit about to be pushed that holds an earlier
- * version with a location is named in a warning, not rewritten.
+ * Also: the copy a stopped server left half written is deleted, never
+ * committed, and nobody else's file is, whatever its name; and a commit about
+ * to be pushed that holds an earlier version with a location is named in a
+ * warning, not rewritten. What the upstream is known to have is what the
+ * rebase goes by (a URL remote, another remote, an upstream rewound).
  *
  *   bun tests/media-location.test.js
  */
 
 import assert from 'assert';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
+import fsPromises from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
@@ -40,11 +43,8 @@ const fixture = (name) => fs.readFileSync(path.join(astroadminRoot, 'tests/fixtu
 const PHOTO = fixture('apple.jpg');
 const PRIVATE_TEXT = ['Inventedville', '12 Invented Street', 'SERIAL-55501', 'Invented Owner'];
 const holdsPrivateText = (bytes) => PRIVATE_TEXT.some((text) => bytes.includes(text));
-// A location that cannot be removed: UTF-16 XMP, which nothing here edits.
-const packet = Buffer.concat([
-  Buffer.from('http://ns.adobe.com/xap/1.0/\0'),
-  Buffer.from('<a exif:GPSLatitude="12,20.740680S"/>', 'utf16le'),
-]);
+// A location that cannot be removed: XMP that is not well formed.
+const packet = Buffer.from('http://ns.adobe.com/xap/1.0/\0<a exif:GPSLatitude="12,20.740680S" <b>');
 const plainJpeg = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#336699' } }).jpeg().toBuffer();
 const STUCK_PHOTO = Buffer.concat([
   plainJpeg.subarray(0, 2), Buffer.from([0xff, 0xe1, 0, packet.length + 2]), packet, plainJpeg.subarray(2),
@@ -243,52 +243,164 @@ await check('the same with a remote that is a URL, which has no @{upstream}', as
     const { body } = await publish();
     assert.equal(body.pushed, true, JSON.stringify(body));
     assert.deepEqual(body.mediaWarnings, [historyWarning('public/images/by-url.jpg')]);
+
+    writeFile(projectRoot, 'public/images/by-url-kept.jpg', PHOTO.subarray(0, -3));
+    git(projectRoot, 'add', 'public/images/by-url-kept.jpg');
+    git(projectRoot, 'commit', '-qm', 'by hand');
+    const kept = await publish();
+    assert.equal(kept.body.pushed, true, JSON.stringify(kept.body));
+    assert.deepEqual(kept.body.mediaWarnings, [historyWarning('public/images/by-url-kept.jpg')]);
+    assert.ok(!holdsPrivateText(pushed('public/images/by-url-kept.jpg')), 'the last version is a clean one');
   } finally {
     git(repoRoot, 'config', 'branch.main.remote', 'origin');
     git(repoRoot, 'fetch', '-q', 'origin');
   }
 });
 
-await check('what a server that stopped half way left beside a photo is deleted, not committed', async () => {
-  const leftovers = ['.new.jpg.cleaning', '.new.jpg.uploading', '.kitchen-1700000000000.jpg.uploading', '.gone.webp.cleaning'];
-  const stopHere = () => {
-    writeFile(projectRoot, 'public/images/new.jpg', PHOTO);
-    for (const name of leftovers) writeFile(projectRoot, `public/images/${name}`, PHOTO.subarray(0, 3000));
-  };
-  // Not ours: another ending, no photo's name, or no leading dot.
-  const others = ['.notes.cleaning', 'cleaning.jpg.txt', '.hidden.jpg.bak', 'drop.jpg.uploading'];
-  for (const name of others) writeFile(projectRoot, `public/images/${name}`, 'kept');
-  stopHere();
-  const { status, body } = await publish();
-  assert.equal(status, 200, JSON.stringify(body));
-  assert.deepEqual(body.mediaWarnings, []);
-  assert.ok(!holdsPrivateText(pushed('public/images/new.jpg')));
-  const published = git(remoteDir, 'ls-tree', '-r', '--name-only', 'main');
-  for (const name of leftovers) {
-    assert.ok(!published.includes(name), `${name} was published`);
-    assert.ok(!fs.existsSync(path.join(uploads, name)), name);
-  }
-  for (const name of others) assert.ok(published.includes(`public/images/${name}`), name);
-
-  // With cleaning switched off, and where git ignores them.
+await check('what another remote has is not taken for what this one has', async () => {
+  // A private preview is published to first, with the cleaning switched off.
+  const previewDir = path.join(tempRoot, 'preview.git');
+  git(tempRoot, 'clone', '-q', '--bare', remoteDir, previewDir);
+  git(repoRoot, 'remote', 'add', 'preview', previewDir);
+  git(repoRoot, 'fetch', '-q', 'preview');
+  git(repoRoot, 'config', 'branch.main.remote', 'preview');
   globalThis.stripLocationInTest = false;
   try {
-    for (const name of leftovers) writeFile(projectRoot, `public/images/${name}`, 'half');
-    writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: Switched off\n---\n');
-    const switchedOff = await post('/api/git/commit', { message: 'Content commit' });
-    assert.equal(switchedOff.status, 200, JSON.stringify(switchedOff.body));
-    assert.deepEqual(fs.readdirSync(uploads).filter((name) => leftovers.includes(name)), []);
+    writeFile(projectRoot, 'public/images/previewed.jpg', PHOTO.subarray(0, -4));
+    const preview = await publish();
+    assert.equal(preview.body.pushed, true, JSON.stringify(preview.body));
+    assert.ok(git(previewDir, 'ls-tree', '-r', '--name-only', 'main').includes('previewed.jpg'), 'control: the preview has it');
+    assert.ok(!git(remoteDir, 'ls-tree', '-r', '--name-only', 'main').includes('previewed.jpg'), 'control: the site does not');
   } finally {
     globalThis.stripLocationInTest = undefined;
+    git(repoRoot, 'config', 'branch.main.remote', 'origin');
   }
-  fs.writeFileSync(path.join(repoRoot, '.git/info/exclude'), '*.cleaning\n');
-  stopHere();
-  writeFile(projectRoot, 'public/images/new.jpg', Buffer.concat([PHOTO, Buffer.from('again')]));
-  const ignored = await publish();
-  assert.deepEqual(ignored.body.mediaWarnings, []);
-  assert.ok(pushed('public/images/new.jpg').includes('again') && !holdsPrivateText(pushed('public/images/new.jpg')));
-  fs.rmSync(path.join(repoRoot, '.git/info/exclude'));
-  fs.rmSync(path.join(uploads, '.gone.webp.cleaning'));
+  const { body } = await publish();
+  assert.equal(body.pushed, true, JSON.stringify(body));
+  assert.ok(!holdsPrivateText(pushed('public/images/previewed.jpg')));
+  assert.deepEqual(body.mediaWarnings, [historyWarning('public/images/previewed.jpg')]);
+});
+
+await check('a published photo the upstream was rewound past is not rewritten: the edit still publishes', async () => {
+  const rewoundTo = git(remoteDir, 'rev-parse', 'main');
+  globalThis.stripLocationInTest = false;
+  writeFile(projectRoot, 'public/images/rewound.jpg', PHOTO.subarray(0, -5));
+  const added = await publish();
+  globalThis.stripLocationInTest = undefined;
+  assert.equal(added.body.pushed, true, JSON.stringify(added.body));
+  git(remoteDir, 'update-ref', 'refs/heads/main', rewoundTo);
+  git(repoRoot, 'fetch', '-q', 'origin'); // so the tracking ref is behind too
+  writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: After the rewind\n---\n');
+  const { status, body } = await publish();
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(body.pushed, true);
+  assert.deepEqual(body.mediaWarnings, []);
+  assert.match(pushed('src/content/pages/home.md').toString(), /After the rewind/);
+  assert.ok(!git(remoteDir, 'ls-tree', '-r', '--name-only', 'main').includes('rewound.jpg'), 'and what was dropped stays dropped');
+});
+
+await check('an earlier version under a name with a line break is named, and one that cannot be read is said to be', async () => {
+  const lineBreak = 'public/images/two\nlines.jpg';
+  const commitThenDelete = (name, bytes) => {
+    writeFile(projectRoot, name, bytes);
+    git(projectRoot, 'add', '--', name);
+    git(projectRoot, 'commit', '-qm', 'added');
+    git(projectRoot, 'rm', '-q', '--', name);
+    git(projectRoot, 'commit', '-qm', 'deleted');
+  };
+  commitThenDelete(lineBreak, PHOTO.subarray(0, -6));
+  assert.deepEqual((await publish()).body.mediaWarnings, [historyWarning(lineBreak)]);
+  commitThenDelete('public/images/unreadable.webp', 'not really a photo');
+  assert.deepEqual((await publish()).body.mediaWarnings, [{
+    file: null,
+    code: 'history-not-checked',
+    message: "Some earlier versions of photos and videos, in the site's git history, could not be checked for the place they were taken.",
+  }]);
+  // One in a branch merged here, and deleted there.
+  git(projectRoot, 'checkout', '-q', '-b', 'side');
+  commitThenDelete('public/images/on a side branch.jpg', PHOTO.subarray(0, -7));
+  git(projectRoot, 'checkout', '-q', 'main');
+  writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: Beside the branch\n---\n');
+  git(projectRoot, 'commit', '-qam', 'meanwhile');
+  git(projectRoot, 'merge', '-q', '--no-edit', 'side');
+  writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: Merged\n---\n');
+  assert.deepEqual((await post('/api/git/commit', { message: 'Edit' })).body.mediaWarnings, [historyWarning('public/images/on a side branch.jpg')]);
+  assert.deepEqual((await publish()).body.mediaWarnings, [historyWarning('public/images/on a side branch.jpg')]);
+});
+
+const partialDir = path.join(projectRoot, '.astroadmin/partial');
+const partialsIn = (directory) => fs.readdirSync(directory).filter((name) => /[0-9a-f]{8}-/.test(name));
+
+await check("someone's own file is never deleted for its name", async () => {
+  const mine = ['.a.jpg.cleaning', '.a.jpg.uploading', '.mine.png.cleaning', '.0b5b0f5c-7c0e-4a57-9b0e-0123456789ab.partial'];
+  for (const name of mine) writeFile(projectRoot, `public/images/${name}`, 'mine');
+  git(projectRoot, 'add', 'public/images/.a.jpg.cleaning');
+  git(projectRoot, 'commit', '-qm', 'mine');
+  writeFile(projectRoot, '.astroadmin/partial/notes.txt', 'mine');
+  for (const [stripLocation, photo] of [[undefined, 'a.jpg'], [false, 'b.jpg']]) {
+    globalThis.stripLocationInTest = stripLocation;
+    writeFile(projectRoot, `public/images/${photo}`, PHOTO);
+    const { body } = await publish();
+    globalThis.stripLocationInTest = undefined;
+    assert.equal(body.pushed, true, JSON.stringify(body));
+    for (const name of mine) assert.equal(pushed(`public/images/${name}`).toString(), 'mine', name);
+    assert.equal(fs.readFileSync(path.join(partialDir, 'notes.txt'), 'utf-8'), 'mine');
+  }
+  assert.ok(!holdsPrivateText(pushed('public/images/a.jpg')) && holdsPrivateText(pushed('public/images/b.jpg')), 'control: one was cleaned');
+  fs.rmSync(path.join(partialDir, 'notes.txt'));
+});
+
+await check('a server killed while writing a photo leaves nothing for a build, and nothing that is committed', async () => {
+  // Killed at the rename into place; `otherFilesystem`: at the one from the copy beside it.
+  const killedWriting = (filename, otherFilesystem) => spawnSync(process.execPath, ['-e', `
+    const { default: fs } = await import('fs/promises');
+    const { installFile } = await import(${JSON.stringify(path.join(astroadminRoot, 'server/utils/partial-files.js'))});
+    let renames = 0;
+    fs.rename = async () => {
+      if (${otherFilesystem} && ++renames === 1) throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+      process.kill(process.pid, 'SIGKILL');
+      await new Promise(() => {});
+    };
+    await installFile(${JSON.stringify(projectRoot)}, ${JSON.stringify(path.join(uploads, filename))}, (partialPath) => fs.writeFile(partialPath, 'half a photo'));`]).signal;
+  const before = fs.readdirSync(uploads);
+  assert.equal(killedWriting('killed.jpg', false), 'SIGKILL');
+  assert.deepEqual(fs.readdirSync(uploads), before, 'nothing in the folder that is built and deployed');
+  assert.equal(partialsIn(partialDir).length, 1, 'control: it was being written');
+  assert.equal(killedWriting('killed.jpg', true), 'SIGKILL');
+  const [beside, ...others] = fs.readdirSync(uploads).filter((name) => !before.includes(name));
+  assert.match(beside, /^\.[0-9a-f-]{36}\.partial$/, 'control: the copy beside it, where no other place will do');
+  assert.deepEqual(others, []);
+  assert.equal(git(repoRoot, 'status', '--porcelain'), `?? site-a/public/images/${beside}`, 'git ignores the rest');
+
+  writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: After the crash\n---\n');
+  const { body } = await publish();
+  assert.equal(body.pushed, true, JSON.stringify(body));
+  assert.deepEqual(partialsIn(partialDir), []);
+  assert.deepEqual(fs.readdirSync(uploads), before);
+  assert.ok(!git(remoteDir, 'log', '--name-only', '--format=', 'main').includes(beside), 'never committed');
+});
+
+await check('an upload to a folder on another filesystem is stored whole', async () => {
+  const { rename } = fsPromises;
+  let refused = 0;
+  fsPromises.rename = async (from, to) => {
+    if (path.dirname(from) !== path.dirname(to)) {
+      refused++;
+      throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+    }
+    return rename(from, to);
+  };
+  try {
+    const { status, body } = await upload(plainJpeg, 'mounted.jpg');
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(refused, 1, 'control');
+    const stored = path.join(uploads, body.image.filename);
+    assert.ok(fs.readFileSync(stored).equals(plainJpeg));
+    fs.rmSync(stored);
+    assert.deepEqual([...partialsIn(partialDir), ...git(repoRoot, 'status', '--porcelain')], []);
+  } finally {
+    fsPromises.rename = rename;
+  }
 });
 
 await check('a TIFF with a location, and a photo we cannot read, are published with a warning', async () => {

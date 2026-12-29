@@ -331,6 +331,19 @@ await check('extended XMP split in the middle of a coordinate, with the MD5 that
   assert.deepEqual(guids, [md5(joined), md5(joined), md5(joined)]);
 });
 
+await check('XMP in UTF-16 is read and cleaned like any other', async () => {
+  const packet = xmpPacket(
+    'xmlns:pos="http://www.w3.org/2003/01/geo/wgs84_pos#" pos:lat="12.345678" pos:long="98.765432" photoshop:Credit="Example Credit"',
+    '<photoshop:City>Inventedville</photoshop:City><dc:title>TITLE</dc:title>',
+  ).toString('latin1').replace('TITLE', '\u0100\u3c3c\u3e00 kept'); // holding the bytes of < and >
+  for (const bigEndian of [false, true]) {
+    const encode = (string) => (bigEndian ? Buffer.from(string, 'utf16le').swap16() : Buffer.from(string, 'utf16le'));
+    const sample = withSegments(jpeg, segment(0xe1, Buffer.concat([XMP_HEADER, encode(`\ufeff${packet}`)])));
+    const cleaned = await assertCleaned(sample, ['12.345678', '98.765432', 'Inventedville'].map(encode));
+    for (const kept of ['Example Credit', '\u0100\u3c3c\u3e00 kept', 'xmlns:pos=']) assert.ok(cleaned.includes(encode(kept)), kept);
+  }
+});
+
 await check('XMP properties as elements, under other prefixes, and an embedded photo', async () => {
   const inner = withSegments(smallJpeg, exifSegment(photoTiff(true)));
   const base64 = inner.toString('base64').replace(/(.{76})/g, '$1&#xA;');
@@ -399,6 +412,28 @@ await check('PNG: compressed XMP and a compressed raw EXIF profile, with good ch
   assert.ok(texts[1].includes('Copyright Example'));
 });
 
+await check('PNG: a position named by its keyword goes, compressed or not, alone or beside EXIF', async () => {
+  const position = { GPSLatitude: '12.345678 S', GPSLongitude: '98.765432 W', 'exif:GPSPosition': '-12.345678, -98.765432' };
+  const chunkOf = (keyword, value, compressed) => (compressed
+    ? pngChunk('zTXt', Buffer.concat([text(`${keyword}\0\0`), zlib.deflateSync(text(value))]))
+    : pngChunk('tEXt', text(`${keyword}\0${value}`)));
+  const texts = async (bytes) => Object.fromEntries((await sharp(bytes).metadata()).comments.map(({ keyword, text: value }) => [keyword, value.trim()]));
+  for (const compressed of [false, true]) {
+    const chunks = Object.entries(position).map(([keyword, value]) => chunkOf(keyword, value, compressed));
+    for (const others of [[], [pngChunk('eXIf', photoTiff(false))]]) {
+      const sample = withChunks(png, ...others, chunkOf('Comment', 'Kept', compressed), ...chunks);
+      assert.deepEqual(await texts(sample), { Comment: 'Kept', ...position }, 'control: libvips reads them');
+      const cleaned = await assertCleaned(sample, compressed ? [] : Object.values(position).map(text), { sameLength: !compressed });
+      const after = await texts(cleaned);
+      assert.equal(after.Comment, 'Kept');
+      for (const keyword of Object.keys(position)) assert.ok(!after[keyword], `${keyword}: ${after[keyword]}`);
+    }
+    // Not a name we know, so it is not edited.
+    assertUntouched(withChunks(png, chunkOf('My GPSLatitude', '12.345678', compressed)), 'location-left');
+    assertUntouched(withChunks(png, chunkOf('GPS notes', 'Bought in 2019', compressed)));
+  }
+});
+
 await check('GIF XMP is cleaned and the GIF still decodes', async () => {
   const gif = await picture().gif().toBuffer();
   const magic = Buffer.from([1, ...Array.from({ length: 256 }, (_, index) => 255 - index), 0]);
@@ -414,6 +449,14 @@ await check('a photo embedded in an SVG is cleaned; a plain SVG is untouched', a
   assert.equal(decoded.length, photo.length);
   assert.ok(!decoded.includes(LATITUDE(true)));
   assertUntouched(svg('<g latitude="1"><text>State &amp; City</text></g>'));
+});
+
+await check('a namespace whose prefix looks like a location is not one: what is left still parses', async () => {
+  const document = (attributes, elements) => text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:gps="urn:example:tags" xmlns:latitude="urn:example:lat" width="20" height="20">'
+    + `<metadata><gps:note ${attributes}>hello</gps:note><latitude:a/>${elements}</metadata><rect width="20" height="20" fill="red"/></svg>`);
+  assertUntouched(document('', ''));
+  const cleaned = await assertCleaned(document('gps:latitude="12.345678"', '<gps:longitude>98.765432</gps:longitude>'), [text('12.345678'), text('98.765432')]);
+  assert.ok(cleaned.includes('hello'));
 });
 
 // --- Wherever a location is ----------------------------------------------------------------------------
@@ -438,16 +481,12 @@ const LOCATION_FORMS = {
   'an EXIF block': photoTiff(true),
   'a photo with EXIF': locatedPhoto,
   'an XMP packet': xmpWithPlace,
-  'XMP in UTF-16': Buffer.from(xmpWithPlace.toString('latin1'), 'utf16le'),
   'XMP latitude under another prefix': text(' drone-dji:Latitude="12.345678" drone-dji:Longitude="98.765432" '),
   'an XMP place name': text('<photoshop:City>Inventedville</photoshop:City>'),
   'IPTC place names': Buffer.concat([iptcValue(90, 'Inventedville'), iptcValue(101, 'Nowhereland')]),
   'a (c)xyz box': isoBox('\xa9xyz', Buffer.from([0, 18, 0x15, 0xc7]), text('-12.3456-098.7654/')),
   'an ISO 6709 position': text('-12.3456-098.7654+010.000/'),
   'a loci box': isoBox('loci', Buffer.from([0, 0, 0, 0, 0x15, 0xc7, 0, 0]), LOCI_POSITION, Buffer.alloc(4), text('earth\0\0')),
-  'base64 of a photo': text(`"data:image/jpeg;base64,${locatedPhoto.toString('base64')}"`),
-  'escaped base64 of a photo': text(`"data:image/jpeg;base64,${encodeURIComponent(locatedPhoto.toString('base64'))}"`),
-  'a raw profile in hex': text(`Raw profile type exif\0\nexif\n  900\n${photoTiff(false).toString('hex')}\n`),
 };
 /** Every sort of place in a file: image data, a value, a box or chunk or segment nobody knows, padding, the end. */
 const CARRIERS = {
@@ -544,13 +583,17 @@ const POSITION_CAPTIONS = [
   '30 km/h N12.3456 W98.7654',
   '12.3456\u00b0 S, 98.7654\u00b0 W',
   '12\u00b020\'44"S 98\u00b045\'55"W',
-  'here: -12.345678, 98.765432',
+  '$GPRMC,123519,A,1220.74068,S,09845.92592,W,022.4,084.4,230394,003.1,W*6A',
+  '$GNGGA,123519.00,1220.7407,N,09845.9259,E,1,08,0.9,545.4,M,46.9,M,,*47',
 ];
 const ORDINARY_CAPTIONS = [
   'Turn on the GPS and follow the signs.', 'GPS version 2.30, from 4.50 a month', 'GPS (3.125 GHz)',
   'Pi is 3.14159, and e is 2.71828.', '3.1416, 2.7183', 'We drove home 12.500 miles, 3.250 of them on foot',
   'Lat pulldowns: 12.500 kg, then a long 15.000 kg', 'at 20.5\u00b0 North of here it is 30\u00b0', 'GPS(0.000000,0.000000,0) no fix',
   '00:00:01.000, 00:00:02.500', 'x264 psy_rd=1.00:0.00 qcomp=0.600, 0.700',
+  // Numbers that are not degrees, or that nothing says are a position.
+  'Animation keyframes: (640.12500, 480.25000)', 'Move the point to (12.34567, 98.76543)', 'GPS (640.125, 480.250) in pixels', 'GPS(98.7654, 120.1234)',
+  '12.3456 N, 480.2500 E', 'Lat: 640.125, Lon: 12.345', '$GPRMC,000000,V,,,,,,,230394,,*2F', '$GPGGA,000000,0000.0000,N,00000.0000,E,0,00,,,M,,M,,*66',
 ];
 await check('a subtitle track with positions is a location; one that only talks of GPS is not', () => {
   for (const type of ['tx3g', 'text', 'sbtl']) {
@@ -572,8 +615,14 @@ await check('a map drawn as an SVG is not where a photo was taken', () => {
   assertUntouched(svg('<circle data-lat="12.345678" data-lon="98.765432"/><path d="M10-12.3456-098.7654 5.12345,6.12345"/><text>GPS 12.345678, 98.765432</text>'));
 });
 
-await check('photos in an SVG are cleaned whatever their data: URL says, wherever it is', () => {
+await check('photos in an SVG are cleaned whatever their data: URL says, wherever it is', async () => {
   const base64 = locatedPhoto.toString('base64');
+  /** Every photo in an SVG, one inside another SVG too. */
+  const photosIn = (bytes) => [...bytes.toString('latin1').matchAll(/base64,\s*([a-z0-9+/=]+)/gi)].flatMap((match) => {
+    const decoded = Buffer.from(match[1], 'base64');
+    if (decoded.includes('<svg')) return photosIn(decoded);
+    return decoded[0] === 0xff ? [decoded] : [];
+  });
   for (const body of [
     `<image href="data:img/jpeg;base64,${base64}"/>`,
     `<image href="data:;base64,${base64}"/>`,
@@ -589,7 +638,13 @@ await check('photos in an SVG are cleaned whatever their data: URL says, whereve
     assert.equal(status, 'cleaned', body.slice(0, 80));
     assert.equal(buffer.length, sample.length);
     assert.equal(findLocation(buffer).location, false);
-    assert.ok(!Buffer.from(base64, 'base64').equals(Buffer.from(/base64,\s*(\/9j[^"')\s<]*)/.exec(buffer)?.[1] || '', 'base64')));
+    assert.deepEqual(photosIn(sample).map((photo) => photo.equals(locatedPhoto)), [true], 'control: the sample holds the photo');
+    const [photo, ...others] = photosIn(buffer);
+    assert.equal(others.length, 0);
+    assert.equal(photo.length, locatedPhoto.length);
+    for (const secret of exifSecrets(false)) assert.ok(!photo.includes(secret), body.slice(0, 80));
+    assert.ok((await sharp(photo).metadata()).exif.includes('Copyright Example'), 'the rest of its EXIF');
+    assert.ok(await samePixels(photo, locatedPhoto));
   }
   assertUntouched(svg(`<image href="data:img/jpeg;base64,${smallJpeg.toString('base64')}"/>`));
 });
@@ -646,7 +701,6 @@ await check('a location that cannot be removed is reported, never guessed at', (
   const samples = {
     'a JPEG cut inside the segment after its EXIF': withSegments(jpeg, exifSegment(block)).subarray(0, 2 + 10 + block.length + 12),
     'a WebP whose size is wrong': Buffer.concat([text('RIFF\xff\xff\xff\x7fWEBPEXIF'), u32(block.length, true), block]),
-    'UTF-16 XMP': withSegments(jpeg, segment(0xe1, Buffer.concat([XMP_HEADER, Buffer.from(xmpWithPlace.toString('latin1'), 'utf16le')]))),
     'malformed XMP': withSegments(jpeg, segment(0xe1, Buffer.concat([XMP_HEADER, text('<a exif:GPSLatitude="12,20S" <b>')]))),
     'a GPS value that is also something else': withSegments(jpeg, exifSegment(overlapping)),
     'a GoPro telemetry track': Buffer.from(plainMp4.toString('latin1').replace('avc1\0\0\0\0\0\0', 'gpmd\0\0\0\0\0\0'), 'latin1'),
@@ -728,6 +782,39 @@ await check('20 MB of each worst case ends quickly', () => {
     console.log(`   ${name}: ${status}, ${elapsed} ms`);
     assert.ok(elapsed < 6000, `${name} took ${elapsed} ms`);
   }
+});
+
+await check('a file of tiny parts is read in memory of the order of its size', () => {
+  const size = 20 * 1024 * 1024;
+  const ftyp = isoBox('ftyp', text('avif\0\0\0\0avifmif1'));
+  const element = (id, length) => Buffer.concat([Buffer.from(id, 'hex'), u32(0x10000000 + length)]);
+  // [what comes before, the part repeated]: a list of them all took 0.5 to 2 GB.
+  const samples = {
+    'WebM elements': [Buffer.from('1a45dfa38018538067ff', 'hex'), text('\xec\x80')],
+    'WebM tag parts': [Buffer.concat([
+      Buffer.from('1a45dfa3801853806701ffffffffffffff', 'hex'), element('1254c367', size + 12), element('7373', size + 6), element('67c8', size),
+    ]), text('\xec\x80')],
+    'GIF comment sub-blocks': [text('GIF89a\x01\0\x01\0\0\0\0\x21\xfe'), text('\x01a')],
+    'GIF image sub-blocks': [text('GIF89a\x01\0\x01\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02'), text('\x01a')],
+    'boxes in a movie': [Buffer.concat([ftyp, u32(size + 8), text('moov')]), text('\0\0\0\x08free')],
+    'media data boxes': [ftyp, text('\0\0\0\x08mdat')],
+    'XML attributes': [text('<a '), text('b="c" ')],
+  };
+  // Each in its own process: this one's memory holds what the checks above left.
+  const script = `
+    const { cleanMedia } = await import(${JSON.stringify(path.join(import.meta.dir, '../server/utils/media-metadata.js'))});
+    const [before, part] = process.argv.slice(-2).map((hex) => Buffer.from(hex, 'hex'));
+    const sample = Buffer.concat([before, Buffer.alloc(${size}, part)]);
+    const peak = () => process.resourceUsage().maxRSS / (process.platform === 'darwin' ? 1024 * 1024 : 1024);
+    const start = peak();
+    const { status } = cleanMedia(sample);
+    console.log(JSON.stringify({ status, grew: Math.round(peak() - start) }));`;
+  const taken = Object.entries(samples).map(([name, parts]) => {
+    const { status, grew } = JSON.parse(execFileSync(process.execPath, ['-e', script, ...parts.map((part) => part.toString('hex'))], { encoding: 'utf-8' }));
+    console.log(`   ${name}: ${status}, ${grew} MB`);
+    return [name, grew];
+  });
+  assert.deepEqual(taken.filter(([, grew]) => !(grew < 300)), []);
 });
 
 await check('6,000 damaged files: never an exception, never a half-cleaned file', () => {
