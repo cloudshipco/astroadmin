@@ -97,6 +97,10 @@ it from a small script:
   file is checked without it, and it is kept on the video's URL. An optimised
   poster's URL drops it, as `CmsImage`'s do. In `astro dev` a
   file uploaded after the server started is used as it is.
+- **A page rendered on demand** (a site with an adapter, no `prerender`)
+  looks for the files as it renders, so the server needs the site's `public/`
+  folder at the path it was built at. See
+  [Pages rendered on demand](./optimised-images.md#pages-rendered-on-demand).
 - A local path is served under the site's `base`: `/images/loop.mp4` is
   requested as `/blog/images/loop.mp4` with `base: '/blog'`.
 - `class`, `id` and other attributes go on the `<video>`; `wrapperClass` goes

@@ -98,9 +98,11 @@ export const collections = { team, categories, boxes, authors, posts };
   let schemas = null;
   await check('a content config using reference() parses', async () => {
     schemas = await parseAstroSchemas(tmpRoot);
+    assert.ok(schemas?.posts?.schema?.properties, 'the parser returned the posts schema');
   });
 
-  if (schemas) {
+  // Without a schema there is nothing to check; the failure above is reported.
+  if (schemas?.posts?.schema?.properties) {
     const properties = schemas.posts.schema.properties;
 
     check('reference(coll) is a string id carrying its collection', () => {

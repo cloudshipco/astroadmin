@@ -3,9 +3,10 @@
  * "passed" for a run that failed, or for one that checked nothing (#94).
  *
  *   import { createChecker } from './helpers/check.js';
- *   const { check, finish } = createChecker();
+ *   const { check, skip, finish } = createChecker();
  *   check('adds', () => assert.equal(1 + 1, 2));       // sync: no await needed
  *   await check('loads', async () => { ... });          // async: await it
+ *   skip('reads EXIF', 'identify is not installed');    // cannot run here
  *   finish();                                           // last line of the file
  *
  * A failing check prints `❌ name` and its error to stderr and the file goes
@@ -15,6 +16,15 @@
  * `finally` blocks and servers' closes still run, and nothing here sets the
  * exit code back to 0, so a failure the file records itself still counts.
  *
+ * A check that cannot run here (another platform, a missing tool) is skip()ped,
+ * never left out in silence: finish() counts it, and a file that could only
+ * skip exits 0, saying so.
+ *
+ * run-unit gives each file AA_TEST_RECORD, a path to which the counts are
+ * written as the process exits. It takes a file's word from there and not from
+ * the exit code alone, which an early process.exit(0) makes 0 (under Bun,
+ * whatever the exit handler below sets).
+ *
  * A file whose checks build on each other's state passes
  * `{ stopAtFailure: true }`: the first failed check then throws, so cleanup
  * runs and the file ends, without finish(), reporting the counts so far.
@@ -22,16 +32,20 @@
  * Not a test file: run-unit does not run it.
  */
 
+import { appendFileSync } from 'node:fs';
+
 /**
  * @param {{stopAtFailure?: boolean}} [options]
  * @returns {{
  *   check: (name: string, run: () => unknown) => unknown,
- *   finish: () => {passed: number, failed: number},
+ *   skip: (name: string, reason: string) => void,
+ *   finish: () => {passed: number, failed: number, skipped: number},
  * }} `check` returns a promise when `run` does, else undefined.
  */
 export function createChecker({ stopAtFailure = false } = {}) {
   let passed = 0;
   let failed = 0;
+  let skipped = 0;
   let pending = 0;
   let finished = false;
   // Kept from now: a test may later replace console's methods to read what
@@ -39,7 +53,11 @@ export function createChecker({ stopAtFailure = false } = {}) {
   const log = console.log.bind(console);
   const logError = console.error.bind(console);
 
+  const recordFile = process.env.AA_TEST_RECORD;
+
   process.on('exit', (code) => {
+    // The pid tells the file from a child of its own that inherited the path.
+    if (recordFile) appendFileSync(recordFile, `${JSON.stringify({ pid: process.pid, passed, failed, skipped, finished })}\n`);
     if (finished) return;
     logError(`❌ The file ended without finish(): ${passed} passed, ${failed} failed so far.`);
     if (code === 0) process.exitCode = 1;
@@ -77,13 +95,18 @@ export function createChecker({ stopAtFailure = false } = {}) {
     return Promise.resolve(result).then(() => pass(name), (error) => failCheck(name, error)).finally(() => { pending--; });
   }
 
+  function skip(name, reason) {
+    skipped++;
+    log(`⚠️  NOT RUN: ${name} (${reason})`);
+  }
+
   function finish() {
     finished = true;
     if (pending > 0) fail(`${pending} check(s) were not awaited`, 'finish() ran while they were still running');
-    else if (passed + failed === 0) fail('no check ran', 'finish() ran and nothing had been checked');
-    log(`\n${passed} passed, ${failed} failed.`);
-    return { passed, failed };
+    else if (passed + failed + skipped === 0) fail('no check ran', 'finish() ran and nothing had been checked');
+    log(`\n${passed} passed, ${failed} failed${skipped > 0 ? `, ${skipped} not run` : ''}.`);
+    return { passed, failed, skipped };
   }
 
-  return { check, finish };
+  return { check, skip, finish };
 }

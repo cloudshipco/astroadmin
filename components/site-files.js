@@ -31,8 +31,9 @@
  *   CLAUDE.md), parsed once per process and re-read when the file's mtime or
  *   size changes, so a point set during `astro dev` reaches the next render.
  *
- * In a build `siteRoot` is the directory the build ran in; nothing here is
- * meant to read files from a deployed server.
+ * `siteRoot` is the directory the build ran in, also on a deployed server: a
+ * page rendered on demand finds these files only if public/ is still there
+ * (docs/optimised-images.md, "Pages rendered on demand").
  */
 import { root } from 'astro:config/server';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';

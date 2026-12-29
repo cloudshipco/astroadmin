@@ -9,7 +9,7 @@
  *
  * macOS only: the other filesystem is a small disk image attached under the
  * test's temp directory (hdiutil) and detached afterwards. Elsewhere the test
- * says so and exits 0 without claiming a pass.
+ * is skipped: it says so, and run-unit reports it as not run.
  *
  *   bun tests/doctor-cross-device.test.js     (~15 s)
  */
@@ -22,9 +22,12 @@ import path from 'path';
 import { linkNodeModules } from './link-node-modules.js';
 import { createChecker } from './helpers/check.js';
 
+const { check, skip, finish } = createChecker();
+
 if (process.platform !== 'darwin') {
-  console.log('⚠️  doctor-cross-device: needs hdiutil (macOS); NOT RUN on this platform.');
-  process.exit(0);
+  skip('doctor-cross-device', 'needs hdiutil, macOS only');
+  finish();
+  process.exit();
 }
 
 const repoRoot = path.resolve(import.meta.dir, '..');
@@ -39,8 +42,6 @@ function writeFile(root, relativePath, content) {
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, content);
 }
-
-const { check, finish } = createChecker();
 
 let attached = false;
 try {

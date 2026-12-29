@@ -9,10 +9,13 @@
  * stayed there, camera metadata included.
  *
  * For the images that glob imports, and no others, this Vite plugin returns
- * the module itself: the same ImageMetadata, with no file emitted. The module
- * runs only when a page renders the image, and then copies the original to
- * the place Astro's image step reads it from. That step deletes the copy once
- * the variants are made, as it does any original only the pipeline used.
+ * the module itself: a function returning the same ImageMetadata, with no
+ * file emitted. loadLibraryImage (components/library-images.js) calls it when
+ * a page renders the image, and only then is the original copied to the place
+ * Astro's image step reads it from (importing the module copies nothing: a
+ * site's own chunking may import many images' modules together). That step
+ * deletes the copy once the variants are made, as it does any original only
+ * the pipeline used.
  *
  * - "That glob" is the one in THIS package's library-images.js, compared as a
  *   file on disk and never by name: a site may have a library-images.js of its
@@ -25,6 +28,11 @@
  * - The hash is of the file's path in the site and its content, so no two
  *   files share a copy: Astro deletes one as soon as ITS variants are made,
  *   and names differing only in case are one file on some disks.
+ * - The bytes copied must be the bytes that were hashed and measured, or the
+ *   build fails: a photo replaced in between would put its pixels in the
+ *   image cache under the old photo's name, for every later build.
+ * - The copy keeps the source's own extension, case and all (`.jpeg`, `.JPG`),
+ *   as Astro's does: Astro picks an `assetsPrefix` by it.
  * - The copy is written, not copied, so a read-only upload does not make a
  *   read-only copy.
  * - `fsPath` is not enumerable: Astro hashes the enumerable properties into
@@ -40,6 +48,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const GLOB_MODULE_URL = new URL('../components/library-images.js', import.meta.url);
@@ -50,11 +59,23 @@ const MODULE_SUFFIX = '.js';
 /** What Rollup, and Astro's propsToFilename, replace in a file name. */
 const INVALID_NAME_CHARACTERS = /[\u0000-\u001F"#$%&*+,:;<=>?[\]^`{|}\u007F]/g;
 
-/** `build.assetsPrefix` for a file extension: one string, or one per extension with a fallback. */
+/**
+ * Bytes of the source's own name kept in the copy's. File systems allow 255;
+ * the rest is for our hash (17) and Astro's additions to a variant's name
+ * (`_<hash>.avif`, and `.json` beside a cache entry).
+ */
+const MAX_NAME_BYTES = 200;
+
+/** `build.assetsPrefix` for a file's extension (`.jpg`), by the rule of Astro's own getAssetsPrefix. */
 function assetsPrefixFor(extension, assetsPrefix) {
+  if (!assetsPrefix) return '';
   if (typeof assetsPrefix === 'string') return assetsPrefix;
-  if (typeof assetsPrefix !== 'object' || assetsPrefix === null) return '';
-  return assetsPrefix[extension] ?? assetsPrefix.fallback;
+  return assetsPrefix[extension.slice(1)] || assetsPrefix.fallback;
+}
+
+/** `name` cut to at most `maximum` bytes of UTF-8, never inside a character. */
+function cutToBytes(name, maximum) {
+  return new StringDecoder('utf8').write(Buffer.from(name).subarray(0, maximum));
 }
 
 /** What identifies a file whatever path, link or letter case leads to it; undefined when there is none. */
@@ -127,19 +148,32 @@ export function libraryImagesPlugin(getResolved) {
 
       const sitePath = path.relative(fileURLToPath(config.root), file).split(path.sep).join('/');
       const hash = createHash('sha256').update(`${sitePath}\0`).update(bytes).digest('hex').slice(0, 16);
-      const baseName = path.basename(file, path.extname(file)).replace(INVALID_NAME_CHARACTERS, '_');
-      const outputPath = path.posix.join(config.build.assets, `${baseName}.${hash}.${metadata.format}`);
-      const prefix = assetsPrefixFor(metadata.format, config.build.assetsPrefix) || config.base;
+      const extension = path.extname(file);
+      const baseName = cutToBytes(path.basename(file, extension).replace(INVALID_NAME_CHARACTERS, '_'), MAX_NAME_BYTES);
+      const outputPath = path.posix.join(config.build.assets, `${baseName}.${hash}${extension}`);
+      const prefix = assetsPrefixFor(extension, config.build.assetsPrefix) || config.base;
       const image = { src: `${prefix.replace(/\/$/, '')}/${outputPath}`, ...metadata };
       const copy = path.join(fileURLToPath(config.outDir), outputPath);
 
-      return [
-        "import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';",
-        `mkdirSync(${JSON.stringify(path.dirname(copy))}, { recursive: true });`,
-        `rmSync(${JSON.stringify(copy)}, { force: true });`,
-        `writeFileSync(${JSON.stringify(copy)}, readFileSync(${JSON.stringify(file)}));`,
-        `export default Object.defineProperty(${JSON.stringify(image)}, 'fsPath', { value: ${JSON.stringify(copy)} });`,
-      ].join('\n');
+      return `import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+const copy = ${JSON.stringify(copy)};
+const image = Object.defineProperty(${JSON.stringify(image)}, 'fsPath', { value: copy });
+let copied = false;
+export default function libraryImage() {
+  if (copied) return image;
+  const bytes = readFileSync(${JSON.stringify(file)});
+  const hash = createHash('sha256').update(${JSON.stringify(`${sitePath}\0`)}).update(bytes).digest('hex').slice(0, 16);
+  if (hash !== ${JSON.stringify(hash)}) {
+    throw new Error(${JSON.stringify(`${sitePath} was replaced while the site was being built. Build again.`)});
+  }
+  mkdirSync(${JSON.stringify(path.dirname(copy))}, { recursive: true });
+  rmSync(copy, { force: true });
+  writeFileSync(copy, bytes);
+  copied = true;
+  return image;
+}
+`;
     },
   };
 }

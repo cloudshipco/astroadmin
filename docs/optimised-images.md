@@ -367,3 +367,27 @@ updating from a version that did not do this) encodes every image again.
 `CmsImage` works without the integration, and the copies then stay. They also
 stay on a site with an adapter, where pages rendered on demand may read them,
 and with Astro's `experimental.incrementalBuild`.
+
+With the integration, a photo that is replaced while a build is running stops
+that build with an error naming it. Build again.
+
+## Pages rendered on demand
+
+This applies to a site with an adapter, for pages that are not prerendered.
+`CmsImage` reads the stored focal point and crop from
+`public/images/.metadata.json`, and `CmsVideo` looks for its files in
+`public/`, when the page renders. On a prerendered page that is during the
+build. On a page rendered on demand it is on the server, from the path the
+site was built at: a site built in `/srv/site-a` needs
+`/srv/site-a/public/images/` there while it runs. The copy of `public/` in
+`dist/client/` is not read.
+
+Without that folder, images render whole, with no focal point or crop and no
+warning, and a local video fails the page with a "names a local file, but no
+file matches" error. So either:
+
+- prerender the pages that use them (`export const prerender = true`); or
+- build on the server that runs the site and keep `public/` in place, or put
+  a copy at the same absolute path.
+
+A serverless host has no such folder, so prerender there.

@@ -13,9 +13,14 @@
  *   file, no astro to be found from the site;
  * - the temporary copy: one per source file (same bytes, names equal or
  *   differing only in case), writable from a read-only source, written over
- *   a read-only leftover, and with the same name in another checkout;
- * - its URL under `base`, `build.assets` and both forms of `assetsPrefix`,
- *   for a name with a space and non-ASCII letters.
+ *   a read-only leftover, and with the same name in another checkout; made
+ *   when a page renders the image, not when the module is imported; and
+ *   refused when the photo was replaced since it was hashed and measured;
+ * - its URL under `base`, `build.assets` and both forms of `assetsPrefix`
+ *   (by the source's own extension, checked against Astro's own function),
+ *   for a name with a space and non-ASCII letters;
+ * - its name for a long source name: short enough for Astro's additions, and
+ *   cut between characters.
  *
  *   bun tests/library-images-plugin.test.js     (<1 s)
  */
@@ -29,7 +34,7 @@ import sharp from 'sharp';
 import { libraryImagesPlugin } from '../integration/library-images-plugin.js';
 import { createChecker } from './helpers/check.js';
 
-const { check, finish } = createChecker();
+const { check, skip, finish } = createChecker();
 const repoRoot = path.resolve(import.meta.dir, '..');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-library-images-plugin-')));
 const OWN_MODULE = path.join(repoRoot, 'components/library-images.js');
@@ -70,14 +75,19 @@ function resolveImage(plugin, siteDir, image, importer = OWN_MODULE) {
 }
 
 let moduleCount = 0;
-/** Run the module the plugin returns for `image`, as rendering a page does: its ImageMetadata. */
-async function importImage(plugin, siteDir, image) {
+/** Import the module the plugin returns for `image`: the function that readies it. */
+async function importModule(plugin, siteDir, image) {
   const id = await resolveImage(plugin, siteDir, image);
   assert.ok(id, `${image} is answered for`);
   moduleCount += 1;
   const moduleFile = path.join(workDir, `module-${moduleCount}.mjs`);
   fs.writeFileSync(moduleFile, await plugin.load(id));
   return (await import(moduleFile)).default;
+}
+
+/** ...and call it, as rendering a page does: its ImageMetadata. */
+async function importImage(plugin, siteDir, image) {
+  return (await importModule(plugin, siteDir, image))();
 }
 
 try {
@@ -100,7 +110,7 @@ try {
       assert.ok(await resolveImage(pluginFor(site), site, 'photo.jpg', otherCase));
     });
   } else {
-    console.log('NOT RUN: other letter case (this disk tells the cases apart)');
+    skip('...named in other letter case', 'this disk tells the cases apart');
   }
 
   await check("a site's own library-images.js is left to Astro, by a relative, aliased or root path", async () => {
@@ -164,6 +174,28 @@ try {
     assert.ok(fs.readFileSync(fsPath).equals(photoBytes));
   });
 
+  await check('importing the module copies nothing: only rendering the image does', async () => {
+    const lazy = makeSite('lazy', ['photo.jpg']);
+    const ready = await importModule(pluginFor(lazy), lazy, 'photo.jpg');
+    assert.equal(fs.existsSync(path.join(lazy, 'dist')), false);
+    const { fsPath } = ready();
+    assert.ok(fs.readFileSync(fsPath).equals(photoBytes));
+    fs.rmSync(fsPath);
+    assert.equal(ready().fsPath, fsPath);
+    assert.equal(fs.existsSync(fsPath), false, 'a second render does not copy it again');
+  });
+
+  await check('a photo replaced after it was hashed and measured is refused, and no copy is made', async () => {
+    const replaced = makeSite('replaced', ['photo.jpg']);
+    const ready = await importModule(pluginFor(replaced), replaced, 'photo.jpg');
+    const photo = path.join(replaced, 'public/images/photo.jpg');
+    fs.writeFileSync(photo, await sharp(photoBytes).negate().jpeg().toBuffer());
+    assert.throws(ready, /^Error: public\/images\/photo\.jpg was replaced while the site was being built\. Build again\.$/);
+    assert.equal(fs.existsSync(path.join(replaced, 'dist')), false);
+    fs.writeFileSync(photo, photoBytes);
+    assert.ok(fs.readFileSync(ready().fsPath).equals(photoBytes), 'control: the photo it hashed is copied');
+  });
+
   await check('another checkout of the site gives the image the same enumerable properties, so the image cache hits', async () => {
     const elsewhere = makeSite('deeper/checkout/twins', twins);
     for (const image of twins) {
@@ -191,6 +223,51 @@ try {
       assert.equal(fsPath, path.join(named, 'dist', config.build?.assets ?? '_astro', path.basename(src)));
       assert.deepEqual({ width, height, format }, { width: 8, height: 6, format: 'jpg' });
     }
+  });
+
+  await check("assetsPrefix is picked by the source's own extension, as Astro's getAssetsPrefix picks it", async () => {
+    const { getAssetsPrefix } = await import(path.join(repoRoot, 'node_modules/astro/dist/assets/utils/getAssetsPrefix.js'));
+    const names = ['one.jpg', 'two.jpeg', 'THREE.JPG', 'mislabelled.png'];
+    const prefixed = makeSite('prefixed', names);
+    const fallback = 'https://cdn.example.com';
+    const origins = [];
+    for (const assetsPrefix of [
+      fallback,
+      { fallback },
+      { jpg: 'https://jpg.example.com', fallback },
+      { jpeg: 'https://jpeg.example.com', JPG: 'https://upper.example.com', png: 'https://png.example.com', fallback },
+      { jpg: '', fallback },
+    ]) {
+      for (const name of names) {
+        const extension = path.extname(name);
+        const { src } = await importImage(pluginFor(prefixed, { config: { base: '/blog', build: { assetsPrefix } } }), prefixed, name);
+        assert.equal(src.slice(0, src.indexOf('/_astro/')), getAssetsPrefix(extension, assetsPrefix), `${name} ${JSON.stringify(assetsPrefix)}`);
+        assert.equal(path.extname(src), extension, 'Astro picks the prefix again by this extension');
+        origins.push(new URL(src).hostname.split('.')[0]);
+      }
+    }
+    assert.deepEqual(new Set(origins), new Set(['cdn', 'jpg', 'jpeg', 'upper', 'png']), 'control: every form was picked');
+  });
+
+  await check("a long name leaves room for Astro's additions, and is cut between characters", async () => {
+    // At most 255 bytes each, the longest a file name can be.
+    const names = [`${'a'.repeat(251)}.jpg`, `${'日'.repeat(83)}.jpg`, `a${'é'.repeat(125)}.jpg`, `${'🌳'.repeat(62)}.jpg`];
+    const long = makeSite('long', names);
+    for (const name of names) {
+      const { src, fsPath } = await importImage(pluginFor(long), long, name);
+      const stem = path.basename(src, '.jpg');
+      assert.ok(Buffer.byteLength(`${stem}_abcdefgh.webp.json`) <= 255, `${Buffer.byteLength(stem)} bytes`);
+      const kept = stem.replace(/\.[0-9a-f]{16}$/, '');
+      assert.ok(name.startsWith(kept) && kept.isWellFormed(), kept);
+      assert.ok(Buffer.byteLength(kept) > 190, 'control: no more is cut than needed');
+      assert.ok(fs.readFileSync(fsPath).equals(photoBytes));
+    }
+    // Names alike in every byte kept are still two files.
+    const alike = [`${'b'.repeat(240)}1.jpg`, `${'b'.repeat(240)}2.jpg`];
+    const alikeSite = makeSite('alike', alike);
+    const copies = [];
+    for (const name of alike) copies.push((await importImage(pluginFor(alikeSite), alikeSite, name)).fsPath);
+    assert.notEqual(copies[0], copies[1]);
   });
 } finally {
   fs.rmSync(workDir, { recursive: true, force: true });

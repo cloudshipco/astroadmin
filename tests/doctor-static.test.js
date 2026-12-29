@@ -128,11 +128,23 @@ try {
     assert.equal(results['hosted-preview-config'].severity, 'pass');
   });
 
-  await check('preview config MUTATION: no allowedHosts warns', async () => {
-    const siteDir = makeSite((dir) => writeFile(dir, 'astro.config.mjs', HOSTED_CONFIG.replace("allowedHosts: ['.admin.example.com', 'localhost'],", '')));
-    const result = (await staticResults(siteDir))['hosted-preview-config'];
-    assert.equal(result.severity, 'warn');
-    assert.match(result.message, /allowedHosts/);
+  await check('preview config: with no allowedHosts, the enabled integration adds the host; without it the check warns', async () => {
+    const noHosts = HOSTED_CONFIG.replace("allowedHosts: ['.admin.example.com', 'localhost'],", '');
+    assert.notEqual(noHosts, HOSTED_CONFIG);
+    for (const [call, severity] of [
+      ['astroadmin()', 'pass'],
+      ['astroadmin({ devToolbar: true })', 'pass'],
+      ['astroadmin({ enabled: true })', 'pass'],
+      ['astroadmin({ enabled: false })', 'warn'],
+      ['astroadmin({ enabled: Boolean(process.env.EDITOR) })', 'warn'],
+      ['astroadmin(options)', 'warn'],
+      ['', 'warn'],
+    ]) {
+      const siteDir = makeSite((dir) => writeFile(dir, 'astro.config.mjs', noHosts.replace('astroadmin(),', call === '' ? '' : `${call},`)));
+      const result = (await staticResults(siteDir))['hosted-preview-config'];
+      assert.equal(result.severity, severity, `${call}: ${JSON.stringify(result)}`);
+      assert.match(result.message, /allowedHosts/);
+    }
   });
 
   await check('preview config MUTATION: hmr left on warns', async () => {

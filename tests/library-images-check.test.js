@@ -12,9 +12,11 @@
  *   the plugin recognised the package's glob), while the variants are;
  * - the second check, in a worktree of another name, takes every variant from
  *   the image cache the first one kept, and encodes none;
- * - so does the third.
+ * - so does the third;
+ * - a site that groups the library's modules into one chunk still ships no
+ *   original of an image no page renders.
  *
- *   bun tests/library-images-check.test.js     (~10 s: three Astro builds)
+ *   bun tests/library-images-check.test.js     (~10 s: four Astro builds)
  */
 
 import assert from 'node:assert/strict';
@@ -44,8 +46,9 @@ function commit(message) {
   git('commit', '-q', '-m', message);
 }
 
-/** The site's config; the image service notes each image it encodes, a cache hit being none. */
-const astroConfig = (vite = '') => `import astroadmin from 'astroadmin/integration';
+/** The site's config, with `vite` added; the image service notes each image it encodes, a cache hit being none. */
+const astroConfig = (vite = '') => `import { appendFileSync } from 'node:fs';
+import astroadmin from 'astroadmin/integration';
 export default { integrations: [astroadmin()], image: { service: { entrypoint: './src/counting-service.js' } }, vite: { ${vite} } };
 `;
 
@@ -58,6 +61,7 @@ try {
   }
   fs.symlinkSync('.pnpm/astroadmin@1.0.0/node_modules/astroadmin', path.join(siteDir, 'node_modules/astroadmin'));
 
+  const chunksLog = path.join(workDir, 'chunks.log');
   const encodedLog = path.join(workDir, 'encoded.log');
   writeSiteFile('src/counting-service.js', `import sharpService from 'astro/assets/services/sharp';
 import { appendFileSync } from 'node:fs';
@@ -140,6 +144,22 @@ import CmsImage from 'astroadmin/components/CmsImage.astro';
     assert.deepEqual(linked.names, first.names);
     assert.deepEqual(linked.originals, []);
     assert.equal(linked.encoded, 0);
+  });
+
+  await check('with the library in one manual chunk, an image no page renders leaves no original', async () => {
+    writeSiteFile('astro.config.mjs', astroConfig(`build: { rolldownOptions: { output: { codeSplitting: {
+      groups: [{ name: 'library', test: /astroadmin:library-image:/ }],
+    } } } }, plugins: [{ name: 'note-chunks', generateBundle(_, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        const images = (chunk.moduleIds ?? []).filter((id) => id.includes('astroadmin:library-image:'));
+        if (images.length > 0) appendFileSync(${JSON.stringify(chunksLog)}, images.length + '\\n');
+      }
+    } }]`));
+    commit('one chunk for the library');
+    const grouped = await checkSite();
+    assert.equal(fs.readFileSync(chunksLog, 'utf8'), '2\n', 'control: both images are in one chunk');
+    assert.deepEqual(grouped.originals, []);
+    assert.deepEqual(grouped.names, first.names);
   });
 } finally {
   fs.rmSync(workDir, { recursive: true, force: true });
