@@ -16,7 +16,7 @@ sees is the one Astro uses. A schema written as a function
 | Loader | Where entries live | Written as |
 |---|---|---|
 | `glob({ pattern, base })` | One file per entry under `base` | Frontmatter plus body for `.md`/`.mdx`, plain JSON for `.json` |
-| `file('path/to/x.json')` | One JSON array, one object per entry | The array, rewritten in place; each object needs an `id` |
+| `file('path/to/x.json')` | One JSON file for all entries: an array of objects with an `id` (or `slug`), or an object keyed by entry id | The same file, in the shape it has |
 
 An existing entry is always saved back to its own file, and a new one gets
 the extension its loader pattern matches (`.md` first, then `.mdx`, then
@@ -26,6 +26,15 @@ changed: keys keep their order, untouched values and `file()` entries keep
 their formatting, YAML comments stay, and an unquoted date stays unquoted.
 Every Markdown and MDX entry has an editor for the body, including one whose
 schema has blocks.
+
+[Translations](./configuration.md#translations) are separate files, so only
+`glob()` collections have them. The entries of a `file()` collection show no
+language tabs, and deleting one deletes the whole entry.
+
+A form shows an object's fields, or the items of a list when the collection's
+schema is a list. An entry that is something else (a string in a keyed `file()`
+collection, a list with no schema to describe it) is shown read-only; edit its
+file directly.
 
 A change to `src/content.config.ts` is picked up while AstroAdmin runs;
 reload the editor tab to see it. On a VM or network mount that does not
@@ -236,7 +245,8 @@ serves files in `public/` as they are; render the string through
 variants instead of the original upload.
 
 The picker also offers an alt text box, saved next to the image as
-`<field>Alt` (`coverAlt` for `cover`). Declare that field in the schema,
+`<field>Alt` (`coverAlt` for `cover`), or as `<field>_alt` in an entry that
+already has that key. Declare that field in the schema,
 as above, or Astro leaves it out of `entry.data`. When the schema declares
 an alt field for the image, the picker's own alt box is hidden and the
 declared field is shown instead. These count: `<field>Alt` or `<field>_alt`;

@@ -12,7 +12,9 @@
  *   - with no file in the default language, the last translation cannot;
  *   - of two entries in the default language either can go, and then not the
  *     other; a translation that does not exist is a 404, not a refusal;
- *   - a second entry is still refused, and a translation of the one there taken.
+ *   - a second entry is still refused, and a translation of the one there taken;
+ *   - a file() collection, single-entry or not, has no translations: a request
+ *     for one in another language is refused (400) and changes nothing.
  *
  *   bun tests/single-entry-translations.test.js     (<1 s)
  */
@@ -37,6 +39,8 @@ fs.mkdirSync(path.join(projectRoot, 'src/data'), { recursive: true });
 fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(projectRoot, 'node_modules'), 'dir');
 fs.writeFileSync(path.join(projectRoot, 'package.json'), '{"type":"module"}');
 fs.writeFileSync(path.join(projectRoot, 'src/data/settings.json'), '[{"id":"one","title":"S"}]\n');
+const NEWS = '{\n  "first": { "title": "Hello" }\n}\n';
+fs.writeFileSync(path.join(projectRoot, 'src/data/news.json'), NEWS);
 fs.writeFileSync(path.join(projectRoot, 'astroadmin.config.js'),
   "export default { i18n: { enabled: true, defaultLocale: 'en', locales: ['en', 'fr', 'de'] }, singletons: ['page', 'settings'] };\n");
 fs.writeFileSync(path.join(projectRoot, 'src/content.config.ts'), `import { defineCollection, z } from 'astro:content';
@@ -45,6 +49,7 @@ const schema = z.object({ title: z.string() });
 export const collections = {
   page: defineCollection({ loader: glob({ pattern: '**/*.md', base: './src/content/page' }), schema }),
   settings: defineCollection({ loader: file('src/data/settings.json'), schema }),
+  news: defineCollection({ loader: file('src/data/news.json'), schema }),
 };
 `);
 
@@ -128,9 +133,24 @@ try {
     assert.deepEqual(files(), ['home.en.md', 'home.fr.md']);
   });
 
-  await check('control: a file() collection has no translations, so its one entry stays whatever the language', async () => {
+  await check('a file() collection has no translations: another language is refused, the entry untouched', async () => {
+    const { collections } = (await request('GET', '/collections')).body;
+    const translatable = Object.fromEntries(collections.map((collection) => [collection.name, collection.translatable]));
+    assert.deepEqual(translatable, { page: true, settings: false, news: false });
+    const url = '/content/news/first';
+    for (const [method, body] of [['GET'], ['POST', { data: { title: 'Bonjour' } }], ['PUT', { data: { title: 'Bonjour' } }], ['DELETE']]) {
+      const refused = await request(method, `${url}?locale=fr`, body);
+      assert.equal(refused.status, 400, method);
+      assert.equal(refused.body.message, 'The entries of this collection have no translations');
+    }
+    assert.equal(fs.readFileSync(path.join(projectRoot, 'src/data/news.json'), 'utf8'), NEWS);
+    for (const query of ['', '?locale=en']) assert.deepEqual((await request('GET', url + query)).body.data, { title: 'Hello' });
+    assert.equal((await request('DELETE', `${url}?locale=en`)).status, 200, 'control: the entry itself can be deleted');
+  });
+
+  await check('control: the one entry of a single-entry file() collection stays', async () => {
     assert.deepEqual(await singletonOf('settings'), { entryId: null, canCreate: false, keep: ['one'] });
-    for (const locale of ['en', 'fr']) assert.equal((await request('DELETE', `/content/settings/one?locale=${locale}`)).status, 409);
+    for (const query of ['', '?locale=en']) assert.equal((await request('DELETE', `/content/settings/one${query}`)).status, 409);
   });
 } finally {
   server.close();

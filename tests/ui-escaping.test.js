@@ -54,7 +54,8 @@ function assertNoInjectedImg(root, label, allowedSrcs = []) {
 }
 
 const changesPanel = await import('../ui/changes-panel.js');
-const { generateForm } = await import('../ui/form-generator.js');
+const { generateForm, formHoldsEntry } = await import('../ui/form-generator.js');
+const { textareaContent } = await import('../ui/escape-html.js');
 const { openImageLibrary } = await import('../ui/image-library.js');
 const { openReferencePicker } = await import('../ui/reference-picker.js');
 
@@ -184,10 +185,10 @@ await check('dashboard: the markdown body textarea holds the file body byte for 
   assert.ok(fnSrc, 'renderEditor not found');
   const schemaResponse = () => jsonResponse({ collection: { schema: { type: 'object', properties: { title: { type: 'string' } } } } });
   const render = new Function('document', 'fetch', 'collectionApiPath', 'generateForm', 'installSaver', 'showEntryProblems',
-    'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson',
+    'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson', 'formHoldsEntry', 'textareaContent',
     `${escapeSrc}\n${fnSrc}\nreturn renderEditor;`)(
     document, async () => schemaResponse(), (name) => `/api/collections/${name}`, () => '<input name="title">',
-    () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson,
+    () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson, formHoldsEntry, textareaContent,
   );
   const bodies = [
     'Literal &lt;b&gt; in prose, and &amp; an ampersand entity.\n\n</textarea><script>alert(1)</script>\n\nAfter the close tag.\n',
@@ -206,6 +207,21 @@ await check('dashboard: the markdown body textarea holds the file body byte for 
     assert.equal(textarea.textContent, '', 'the body was rendered into the textarea markup');
     assert.equal(document.querySelectorAll('#editorForm script').length, 0, 'a <script> escaped the textarea');
   }
+});
+
+await check('dashboard: an entry no form can hold is shown as text, with no form', async () => {
+  const fnSrc = dashboardSrc.match(/async function renderEditor\(entryData, ctx\) \{[\s\S]*?\n\}/)?.[0];
+  const render = new Function('document', 'fetch', 'collectionApiPath', 'loadSeq', 'readJson', 'formHoldsEntry', 'textareaContent',
+    `${fnSrc}\nreturn renderEditor;`)(
+    document, async () => jsonResponse({ collection: { schema: { type: 'object', properties: {} } } }), (name) => name, 1, readJson, formHoldsEntry, textareaContent,
+  );
+  const stored = `</textarea>${HOSTILE}`;
+  document.body.innerHTML = '<div id="editorForm"></div>';
+  await render({ type: 'data', data: stored }, { collection: 'labels', slug: 'p', locale: null, myLoad: 1 });
+  const editor = document.getElementById('editorForm');
+  assertNoInjectedImg(editor, 'stored entry');
+  assert.equal(JSON.parse(editor.querySelector('textarea[readonly]').value), stored);
+  assert.equal(editor.querySelector('form, [name]'), null);
 });
 
 await check('dashboard: no error message or markdown body is interpolated unescaped', () => {

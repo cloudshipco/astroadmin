@@ -222,6 +222,13 @@ Body.
       assert.equal(await editEntry('picker', 'page.md', text, (form) => type(form, key, 'Dawn')), text.replace('Dusk', 'Dawn'), key);
       assert.equal(await editEntry('picker', 'page.md', text, (form) => type(form, key, '')), '---\ntitle: Old\nbannerImage: /images/a.jpg\n---\n', key);
     }
+    // Stored empty: the text goes in the key the site's template reads.
+    for (const key of ['bannerImage_alt', 'bannerImageAlt']) {
+      const empty = `---\ntitle: Old\nbannerImage: /images/a.jpg\n${key}: ''\n---\n`;
+      assert.equal(await editEntry('picker', 'page.md', empty, editTitle), empty.replace('Old', 'New'), key);
+      const filled = await editEntry('picker', 'page.md', empty, (form) => type(form, key, 'Dusk'));
+      assert.equal(filled, empty.replace("''", 'Dusk'), key);
+    }
     // Both stored: the one not shown is kept, but does not come back into an emptied box.
     const both = '---\ntitle: Old\nbannerImage: /images/a.jpg\nbannerImageAlt: Dusk\nbannerImage_alt: Dawn\n---\n';
     assert.equal(await editEntry('picker', 'page.md', both, editTitle), both.replace('Old', 'New'));

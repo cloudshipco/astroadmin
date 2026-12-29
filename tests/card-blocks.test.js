@@ -15,7 +15,12 @@
  *     a card before it is deleted or it is moved, after the card is opened
  *     and saved again, for a card inside a card, and for an entry that is a
  *     list of cards (`[0].blocks[0].note`). A stored "" is never named;
- *   - after a reorder, a card's Edit and Delete act on that card.
+ *   - after a reorder, a card's Edit and Delete act on that card;
+ *   - a block, card or reference moves only within the list it came from, on
+ *     the form and in the item modal: dropped on a sibling list it stays put
+ *     (it used to lose a heading and take the other row's undeclared keys),
+ *     as it does when its row or the drop target has gone since; a card
+ *     dragged inside a block does not move the block.
  *
  *   bun tests/card-blocks.test.js     (<1 s)
  */
@@ -48,13 +53,19 @@ function writeProjectFile(relativePath, content) {
 }
 fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(projectRoot, 'node_modules'), 'dir');
 writeProjectFile('package.json', JSON.stringify({ type: 'module' }));
-writeProjectFile('src/content.config.ts', `import { defineCollection, z } from 'astro:content';
+writeProjectFile('src/content.config.ts', `import { defineCollection, reference, z } from 'astro:content';
 import { glob } from 'astro/loaders';
 const blocks = z.array(z.discriminatedUnion('type', [
   z.object({ type: z.literal('note'), heading: z.string(), note: z.string().min(1).optional() }),
   z.object({ type: z.literal('quote'), quote: z.string() }),
 ]));
 const card = z.object({ name: z.string(), blocks });
+const strips = z.array(z.discriminatedUnion('type', [
+  z.object({ type: z.literal('note'), heading: z.string() }),
+  z.object({ type: z.literal('deck'), slides: z.array(z.object({ name: z.string(), detail: z.object({ tone: z.string() }) })) }),
+]));
+const tones = z.array(z.object({ name: z.string(), detail: z.object({ tone: z.string() }) }));
+const pairs = { left: strips, right: strips, leftCards: tones, rightCards: tones, leftPages: z.array(reference('pages')), rightPages: z.array(reference('pages')) };
 const folder = (name) => glob({ pattern: '**/*.json', base: './src/content/' + name });
 export const collections = {
   pages: defineCollection({ loader: folder('pages'), schema: z.object({
@@ -63,6 +74,7 @@ export const collections = {
     groups: z.array(z.object({ label: z.string(), cards: z.array(card) })).nullable().optional(),
   }) }),
   lists: defineCollection({ loader: folder('lists'), schema: z.array(card) }),
+  sides: defineCollection({ loader: folder('sides'), schema: z.object({ ...pairs, sections: z.array(z.object({ name: z.string(), ...pairs })) }) }),
 };
 `);
 
@@ -252,6 +264,123 @@ try {
     overlay.querySelector('[data-cancel]').click();
     form.querySelectorAll('.array-card')[0].querySelector('.array-card-delete').click();
     assert.deepEqual(fg.extractFormData(form, schema).cards.map((card) => card.name), ['A']);
+  });
+
+  const sidesSchema = await schemaOf('sides');
+  const toned = (name) => ({ name, detail: { tone: name } });
+  const sides = () => ({
+    left: [note('one', { owner: 1 }), note('two', { owner: 2 })],
+    right: [note('three', { owner: 3 }), { type: 'deck', owner: 4, slides: [toned('s1'), toned('s2')] }],
+    leftCards: [{ ...toned('a'), owner: 1 }, { ...toned('b'), owner: 2 }],
+    rightCards: [{ ...toned('c'), owner: 3 }],
+    leftPages: ['p1', 'p2'],
+    rightPages: ['p3'],
+  });
+  const rowsIn = (root, field, rowClass) => [...root.querySelectorAll(`[data-field="${field}"] .${rowClass}`)];
+  const KINDS = [['left', 'right', 'block-item'], ['leftCards', 'rightCards', 'array-card'], ['leftPages', 'rightPages', 'reference-card']];
+
+  /** The same drags on the form and in a modal; `read` gives what is saved. */
+  const PLACES = {
+    'on the form': async () => {
+      const form = render(sidesSchema, { ...sides(), sections: [] });
+      return { root: form, read: () => fg.extractFormData(form, sidesSchema) };
+    },
+    'in the item modal': async () => {
+      const form = render(sidesSchema, { left: [], right: [], leftCards: [], rightCards: [], leftPages: [], rightPages: [], sections: [{ name: 'S', ...sides() }] });
+      const overlay = await openEditor(form.querySelector('[data-field="sections"] .array-card-edit'));
+      return { root: overlay, read: () => { done(overlay); return fg.extractFormData(form, sidesSchema).sections[0]; } };
+    },
+  };
+  const pairsOf = (data) => Object.fromEntries(Object.keys(sides()).map((key) => [key, data[key]]));
+  for (const [place, open] of Object.entries(PLACES)) {
+    await check(`${place}, a row dropped on a sibling list stays where it was, with its own keys`, async () => {
+      const { root, read } = await open();
+      for (const [left, right, rowClass] of KINDS) {
+        assert.ok(rowsIn(root, left, rowClass).length === 2 && rowsIn(root, right, rowClass).length > 0, `control: rows in ${left} and ${right}`);
+        drag(rowsIn(root, left, rowClass)[0], rowsIn(root, right, rowClass)[0]);
+        // Over its own list on the way, then dropped on the other one.
+        const fire = (element, name) => element.dispatchEvent(Object.assign(new Event(name, { bubbles: true, cancelable: true }), { dataTransfer: {}, clientY: 1 }));
+        const [first, second] = rowsIn(root, left, rowClass);
+        fire(first, 'dragstart');
+        fire(second, 'dragover');
+        fire(rowsIn(root, right, rowClass)[0], 'dragover');
+        fire(rowsIn(root, right, rowClass)[0], 'drop');
+        fire(first, 'dragend');
+      }
+      type(root, 'left[0].heading', 'ONE');
+      const expected = sides();
+      expected.left[0].heading = 'ONE';
+      assert.deepStrictEqual(pairsOf(read()), expected);
+    });
+
+    await check(`${place}, control: a row dropped in its own list moves, with its own keys`, async () => {
+      const { root, read } = await open();
+      for (const [left, , rowClass] of KINDS) {
+        const [first, second] = rowsIn(root, left, rowClass);
+        drag(second, first);
+      }
+      type(root, 'left[0].heading', 'TWO');
+      const expected = sides();
+      for (const [left] of KINDS) expected[left].reverse();
+      expected.left[0].heading = 'TWO';
+      assert.deepStrictEqual(pairsOf(read()), expected);
+    });
+
+    await check(`${place}, a block dropped on the line that shows its place moves there`, async () => {
+      const { root, read } = await open();
+      const fire = (element, name, clientY) => element.dispatchEvent(Object.assign(new Event(name, { bubbles: true, cancelable: true }), { dataTransfer: {}, clientY }));
+      const [first, second] = rowsIn(root, 'left', 'block-item');
+      fire(second, 'dragstart');
+      fire(first, 'dragover', -1);
+      fire(root.querySelector('.block-drop-indicator'), 'dragover', 0);
+      fire(root.querySelector('.block-drop-indicator'), 'drop', 0);
+      assert.deepStrictEqual(pairsOf(read()), { ...sides(), left: sides().left.reverse() });
+    });
+
+    await check(`${place}, a drop does nothing once the dragged row or the target has gone`, async () => {
+      const { root, read } = await open();
+      const fire = (element, name) => element.dispatchEvent(Object.assign(new Event(name, { bubbles: true, cancelable: true }), { dataTransfer: {}, clientY: 1 }));
+      const expected = sides();
+      // The dragged block is deleted before the drop.
+      let [first, second] = rowsIn(root, 'left', 'block-item');
+      fire(first, 'dragstart');
+      fire(second, 'dragover');
+      first.querySelector('.remove-block').click();
+      fire(second, 'drop');
+      expected.left.shift();
+      // The card under the pointer is.
+      [first, second] = rowsIn(root, 'leftCards', 'array-card');
+      fire(first, 'dragstart');
+      fire(second, 'dragover');
+      second.querySelector('.array-card-delete').click();
+      fire(rowsIn(root, 'leftCards', 'array-card')[0], 'drop');
+      expected.leftCards.pop();
+      assert.equal(root.querySelector('.block-drop-indicator, .drop-before, .drop-after'), null, 'a drop mark is left behind');
+      assert.deepStrictEqual(pairsOf(read()), expected);
+    });
+
+    await check(`${place}, a card dragged inside a block moves the card, never the block`, async () => {
+      const { root, read } = await open();
+      const [threeBlock] = rowsIn(root, 'right', 'block-item');
+      const slides = rowsIn(root, 'right[1].slides', 'array-card');
+      assert.equal(slides.length, 2, 'control: the slides are cards');
+      drag(slides[0], threeBlock);
+      const expected = sides();
+      drag(slides[1], slides[0]);
+      expected.right[1].slides.reverse();
+      assert.deepStrictEqual(pairsOf(read()), expected);
+    });
+  }
+
+  await check('a card holding no object opens no editor: Done would write an object over it', async () => {
+    const data = { ...page(), cards: ['stray', page().cards[0]] };
+    const form = render(schema, data);
+    cardEdit(form, 0).click();
+    await openEditor(cardEdit(form, 1)); // control: asserts exactly one more editor
+    assert.deepEqual(overlays().at(-1).querySelector('[name="name"]').value, 'A');
+    overlays().at(-1).querySelector('[data-cancel]').click();
+    type(form, 'title', 'T2');
+    assert.deepStrictEqual(fg.extractFormData(form, schema).cards, data.cards);
   });
 } finally {
   server.close();

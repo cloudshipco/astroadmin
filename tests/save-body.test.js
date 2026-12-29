@@ -210,9 +210,9 @@ await check('editor: a markdown entry whose schema has blocks shows its body', a
   const schemaResponse = () => new Response(JSON.stringify({ collection: { schema: BLOCKS_SCHEMA } }), { headers: { 'Content-Type': 'application/json' } });
   const render = extract('async function renderEditor(entryData, ctx)',
     ['document', 'fetch', 'collectionApiPath', 'generateForm', 'installSaver', 'showEntryProblems',
-      'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson'],
+      'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson', 'formHoldsEntry'],
     [document, async () => schemaResponse(), (name) => `/api/collections/${name}`, () => '<input name="title">',
-      () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson]);
+      () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson, () => true]);
   document.body.innerHTML = '<div id="editorForm"></div>';
   await render({ type: 'content', data: { title: 'About' }, body: BODY }, { collection: 'pages', slug: 'about', locale: null, myLoad: 1 });
   const textarea = document.getElementById('markdown-body');
