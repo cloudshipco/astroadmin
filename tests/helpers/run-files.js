@@ -9,7 +9,11 @@
  *   - its own process group, so a timeout ends that file and what it started,
  *     and nothing else (a descendant that made its own group is not reached);
  *   - its output in a file, not a pipe: a process it leaves behind cannot hold
- *     the run open.
+ *     the run open;
+ *   - a record file (AA_TEST_RECORD) to which createChecker (check.js) writes
+ *     its counts. A file passes only when that says its checks ran, finished
+ *     and passed; exit code 0 alone is not enough. One whose checks were all
+ *     skipped is reported as not run, neither passed nor failed.
  *
  * Not a test file: run-unit does not run it.
  */
@@ -60,17 +64,33 @@ export function listProblems(lists, fileNames) {
 
 /**
  * The test files that keep their own count of checks. Every one must use
- * createChecker (tests/helpers/check.js) and call its finish(), or its last
- * line can read as green after a failure (#94).
+ * createChecker (tests/helpers/check.js), or its last line can read as green
+ * after a failure (#94). This says so for every list, also one that is not
+ * being run; that a file reaches finish() is read from its record as it runs.
  * @param {Record<string, string>} sources - file contents by file name
  * @returns {string[]}
  */
 export function checkerProblems(sources) {
   return Object.entries(sources)
-    .filter(([name, source]) => name.endsWith('.test.js')
-      && !(/^import \{ createChecker \} from '\.\/helpers\/check\.js';$/m.test(source) && /^(\w+\.)?finish\(\);$/m.test(source)))
-    .map(([name]) => `${name} does not count its checks with createChecker() and finish() (tests/helpers/check.js)`)
+    .filter(([name, source]) => name.endsWith('.test.js') && !/^import \{ createChecker \} from '\.\/helpers\/check\.js';$/m.test(source))
+    .map(([name]) => `${name} does not count its checks with createChecker() (tests/helpers/check.js)`)
     .sort();
+}
+
+/**
+ * What the checkers of process `pid` wrote to its record file.
+ * @returns {{problem: string|null, passed: number, skipped: number}} the
+ *   problem is why the file did not pass although it exited 0
+ */
+function readRecord(recordFile, pid) {
+  const lines = fs.existsSync(recordFile) ? fs.readFileSync(recordFile, 'utf8').split('\n').filter(Boolean) : [];
+  const records = lines.map((line) => JSON.parse(line)).filter((record) => record.pid === pid);
+  const total = (key) => records.reduce((sum, record) => sum + record[key], 0);
+  let problem = null;
+  if (records.length === 0) problem = 'exit code 0, but it counted no checks with createChecker()';
+  else if (total('failed') > 0) problem = `exit code 0, but ${total('failed')} failed`;
+  else if (records.some((record) => !record.finished)) problem = 'exit code 0, but it ended without finish()';
+  return { problem, passed: total('passed'), skipped: total('skipped') };
 }
 
 function lastLines(file, count) {
@@ -86,7 +106,8 @@ function lastLines(file, count) {
  * @param {string[]} [options.serial] - names (of `names`) to run one at a time, with nothing else running, after the rest
  * @param {number} options.jobs
  * @param {number} options.timeoutMs - per file
- * @returns {Promise<{passed: string[], failed: string[]}>} every name is in exactly one of them
+ * @returns {Promise<{passed: string[], failed: string[], notRun: string[]}>} every
+ *   name is in exactly one of them; `notRun` files skipped all their checks
  */
 export async function runFiles({ directory, names, serial = [], jobs, timeoutMs }) {
   // Short: some tools put sockets in TMPDIR, and a socket path has a limit.
@@ -108,25 +129,28 @@ export async function runFiles({ directory, names, serial = [], jobs, timeoutMs 
     return new Promise((resolve) => {
       const temporary = path.join(runDirectory, String(names.indexOf(name)));
       const logFile = `${temporary}.log`;
+      const recordFile = `${temporary}.record`;
       fs.mkdirSync(temporary);
       const log = fs.openSync(logFile, 'w');
       const fileStarted = Date.now();
       let timedOut = false;
       let timer = null;
-      const settle = (reason) => {
+      const settle = (reason, { passed = 0, skipped = 0 } = {}) => {
         if (results.has(name)) return;
         clearTimeout(timer);
         running.delete(name);
         const seconds = ((Date.now() - fileStarted) / 1000).toFixed(1);
-        results.set(name, { reason, logFile });
-        console.log(`${reason === null ? 'ok  ' : 'FAIL'} ${name} (${seconds}s)${reason === null ? '' : `: ${reason}`}`);
+        results.set(name, { reason, logFile, passed, skipped });
+        const label = reason !== null ? 'FAIL' : passed > 0 ? 'ok  ' : 'NOT RUN';
+        const detail = reason ?? (skipped > 0 ? `${skipped} check(s) not run` : null);
+        console.log(`${label} ${name} (${seconds}s)${detail === null ? '' : `: ${detail}`}`);
         if (reason === null) fs.rmSync(temporary, { recursive: true, force: true });
         resolve();
       };
       const child = spawn(process.execPath, [path.join(directory, `${name}.test.js`)], {
         detached: true,
         stdio: ['ignore', log, log],
-        env: { ...process.env, TMPDIR: temporary },
+        env: { ...process.env, TMPDIR: temporary, AA_TEST_RECORD: recordFile },
       });
       fs.closeSync(log);
       running.set(name, child);
@@ -134,7 +158,10 @@ export async function runFiles({ directory, names, serial = [], jobs, timeoutMs 
       child.once('exit', (code, signal) => {
         if (timedOut) settle(`timed out after ${timeoutMs / 1000}s`);
         else if (code !== 0) settle(signal ? `ended by ${signal}` : `exit code ${code}`);
-        else settle(null);
+        else {
+          const { problem, ...counts } = readRecord(recordFile, child.pid);
+          settle(problem, counts);
+        }
       });
       timer = setTimeout(() => {
         timedOut = true;
@@ -166,7 +193,10 @@ export async function runFiles({ directory, names, serial = [], jobs, timeoutMs 
   process.off('SIGINT', stop);
   process.off('SIGTERM', stop);
 
-  const passed = names.filter((name) => results.get(name)?.reason === null);
+  const succeeded = names.filter((name) => results.get(name)?.reason === null);
+  const passed = succeeded.filter((name) => results.get(name).passed > 0);
+  const notRun = succeeded.filter((name) => results.get(name).passed === 0);
+  const partly = passed.filter((name) => results.get(name).skipped > 0);
   const failed = names.filter((name) => results.get(name)?.reason !== null);
   for (const name of failed) {
     const result = results.get(name);
@@ -174,8 +204,14 @@ export async function runFiles({ directory, names, serial = [], jobs, timeoutMs 
     if (result) console.log(lastLines(result.logFile, 60));
   }
   const seconds = ((Date.now() - started) / 1000).toFixed(0);
-  console.log(`\n${passed.length} of ${names.length} files passed, ${failed.length} failed, in ${seconds}s (${jobs} at a time).`);
+  console.log(`\n${passed.length} of ${names.length} files passed, ${failed.length} failed${notRun.length > 0 ? `, ${notRun.length} not run` : ''}, in ${seconds}s (${jobs} at a time).`);
+  const skips = [
+    notRun.length > 0 ? `Not run: ${notRun.join(', ')}` : null,
+    partly.length > 0 ? `Some checks not run: ${partly.map((name) => `${name} (${results.get(name).skipped})`).join(', ')}` : null,
+  ].filter((line) => line !== null);
+  // On GitHub a ::warning:: line is also shown on the run's own page.
+  for (const line of skips) console.log(`${process.env.GITHUB_ACTIONS === 'true' ? '::warning::' : ''}${line}`);
   if (failed.length > 0) console.log(`Failed: ${failed.join(', ')}\nFull output and temporary files: ${runDirectory}`);
   else fs.rmSync(runDirectory, { recursive: true, force: true });
-  return { passed, failed };
+  return { passed, failed, notRun };
 }

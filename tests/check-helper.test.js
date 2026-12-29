@@ -2,8 +2,9 @@
  * The shared check helper (tests/helpers/check.js, #94): what a test file's
  * exit code and last line are when its checks pass, when one fails (sync and
  * async), when none ran, when finish() is never reached, when a check was not
- * awaited, and when the file records a failure itself. Each case is a real
- * child process, since the exit code is the thing under test.
+ * awaited, when some or all checks were skipped, and when the file records a
+ * failure itself. Each case is a real child process, since the exit code is
+ * the thing under test. (What the runner makes of its counts: run-files.)
  *
  *   bun tests/check-helper.test.js
  */
@@ -20,7 +21,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-check-helper-'));
 
 function runCase(name, source) {
   const file = path.join(scratch, `${name}.js`);
-  fs.writeFileSync(file, `import { createChecker } from ${JSON.stringify(helper)};\nconst { check, finish } = createChecker();\n${source}`);
+  fs.writeFileSync(file, `import { createChecker } from ${JSON.stringify(helper)};\nconst { check, skip, finish } = createChecker();\n${source}`);
   const run = spawnSync(process.execPath, [file], { encoding: 'utf8' });
   return { status: run.status, output: `${run.stdout}${run.stderr}`, lastLine: run.stdout.trim().split('\n').pop() };
 }
@@ -65,6 +66,18 @@ try { ${failing} check('later', () => {}); } finally { console.log('cleaned up')
     const run = runCase('none', 'finish();');
     assert.equal(run.status, 1, run.output);
     assert.match(run.output, /no check ran/);
+  });
+
+  check('a skipped check is counted apart, and a file that could only skip exits 0', () => {
+    const some = runCase('skip-some', "check('a', () => {}); skip('b', 'no such tool'); finish();");
+    assert.equal(some.status, 0, some.output);
+    assert.equal(some.lastLine, '1 passed, 0 failed, 1 not run.');
+    assert.match(some.output, /NOT RUN: b \(no such tool\)/);
+    const all = runCase('skip-all', "skip('b', 'no such tool'); finish(); process.exit();");
+    assert.equal(all.status, 0, all.output);
+    assert.equal(all.lastLine, '0 passed, 0 failed, 1 not run.');
+    const failing = runCase('skip-and-fail', "skip('b', 'no such tool'); check('bad', () => { throw new Error('boom'); }); finish();");
+    assert.equal(failing.status, 1, failing.output);
   });
 
   check('a file that ends without finish() exits non-zero', () => {

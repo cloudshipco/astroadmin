@@ -1,10 +1,12 @@
 /**
  * Runs the tests, each file as its own `bun tests/<name>.test.js` process,
  * several at a time (tests/helpers/run-files.js), and prints one line per
- * file, the output of any that failed, and a summary. Exits non-zero if a
- * file fails, times out or does not run, if no file matched, or if a
- * tests/*.test.js file is in none of the lists below or does not count its
- * checks with tests/helpers/check.js.
+ * file, the output of any that failed, and a summary, which names the files
+ * that could not run here (another platform, a missing tool) apart from those
+ * that passed. Exits non-zero if a file fails, times out, or ends without its
+ * checks finishing, if no file matched, or if a tests/*.test.js file is in
+ * none of the lists below or does not count its checks with
+ * tests/helpers/check.js.
  *
  *   npm test, npm run test:unit      FAST_TESTS: every change
  *   npm run test:slow                SLOW_TESTS: before a release
@@ -23,8 +25,8 @@
  * fails (never skips) without one, image-focal-browser drives the library's
  * focal point panel, image-crop-preview-browser measures the crop previews,
  * new-entry-browser creates entries, blocks and cards in the dashboard, and
- * media-warnings reads the panel of location warnings. All use CHROMIUM_PATH, else a headless shell in Playwright's cache
- * (tests/chromium-path.js); get one with
+ * media-warnings reads the panel of location warnings. All use CHROMIUM_PATH,
+ * else a headless shell in Playwright's cache (tests/chromium-path.js); get one with
  * `npx playwright-core install chromium-headless-shell`.
  */
 import fs from 'node:fs';

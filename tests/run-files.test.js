@@ -5,8 +5,9 @@
  * run and are named; a timeout ends that file's children and nothing else;
  * a process left behind does not hold the run open; no more than `jobs` run
  * at once, and a serial file runs with nothing beside it; each file has its own
- * TMPDIR; a filter that matches nothing, a bad --jobs and a test file in no
- * list are refused.
+ * TMPDIR; a file that exits 0 without its checks having run, finished and
+ * passed fails, and one that skipped them is named as not run; a filter that
+ * matches nothing, a bad --jobs and a test file in no list are refused.
  *
  *   bun tests/run-files.test.js
  */
@@ -24,6 +25,10 @@ const runUnit = path.join(import.meta.dir, 'run-unit.js');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-run-files-'));
 let runs = 0;
 
+const imported = `import { createChecker } from ${JSON.stringify(path.join(import.meta.dir, 'helpers/check.js'))};\n`;
+/** A test file that does `body`, then passes one check. */
+const passing = (body = '') => `${imported}${body}\nconst { check, finish } = createChecker(); check('ran', () => {}); finish();\n`;
+
 function isAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -34,16 +39,16 @@ function isAlive(pid) {
 }
 
 /** Write the files, run the engine on them in a process of its own, as run-unit does. */
-function run(files, { names = Object.keys(files), serial = [], jobs = 4, timeoutMs = 60_000 } = {}) {
+function run(files, { names = Object.keys(files), serial = [], jobs = 4, timeoutMs = 60_000, env = {} } = {}) {
   const directory = path.join(scratch, `run-${++runs}`);
   fs.mkdirSync(directory);
   for (const [name, source] of Object.entries(files)) fs.writeFileSync(path.join(directory, `${name}.test.js`), source);
   const driver = path.join(directory, 'driver.js');
   fs.writeFileSync(driver, `import { runFiles } from ${JSON.stringify(engine)};
-const { passed, failed } = await runFiles(${JSON.stringify({ directory, names, serial, jobs, timeoutMs })});
-console.log('RESULT ' + JSON.stringify({ passed, failed }));
+const { passed, failed, notRun } = await runFiles(${JSON.stringify({ directory, names, serial, jobs, timeoutMs })});
+console.log('RESULT ' + JSON.stringify({ passed, failed, notRun }));
 process.exitCode = failed.length > 0 ? 1 : 0;\n`);
-  const child = spawnSync(process.execPath, [driver], { encoding: 'utf8', timeout: 120_000 });
+  const child = spawnSync(process.execPath, [driver], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, GITHUB_ACTIONS: '', ...env } });
   const result = child.stdout.match(/^RESULT (.*)$/m);
   assert.ok(result, `the run ended without a result:\n${child.stdout}${child.stderr}`);
   return { status: child.status, output: child.stdout, directory, ...JSON.parse(result[1]) };
@@ -51,9 +56,9 @@ process.exitCode = failed.length > 0 ? 1 : 0;\n`);
 
 /** A test file that records when it started and ended, in a shared log. */
 const timeline = path.join(scratch, 'timeline.log');
-const timed = (name, ms) => `import fs from 'node:fs';
+const timed = (name, ms) => passing(`import fs from 'node:fs';
 const note = (event) => fs.appendFileSync(${JSON.stringify(timeline)}, ${JSON.stringify(name)} + ' ' + event + '\\n');
-note('start'); await Bun.sleep(${ms}); note('end');\n`;
+note('start'); await Bun.sleep(${ms}); note('end');`);
 
 /** For each start in the timeline, the names running just after it. */
 function runningAtEachStart() {
@@ -73,16 +78,60 @@ function runningAtEachStart() {
 
 try {
   check('a passing run exits 0 and reports every file', () => {
-    const result = run({ one: '', two: '' });
+    const result = run({ one: passing(), two: passing() });
     assert.equal(result.status, 0, result.output);
     assert.deepEqual(result.passed, ['one', 'two']);
     assert.match(result.output, /^ok {3}one /m);
-    assert.match(result.output, /2 of 2 files passed, 0 failed/);
+    assert.match(result.output, /2 of 2 files passed, 0 failed, in/);
+    assert.doesNotMatch(result.output, /not run/i);
+  });
+
+  check('exit code 0 is not a pass: a file that never counted, ended early or hid a failure fails', () => {
+    const checker = `${imported}const { check, finish } = createChecker();\n`;
+    const result = run({
+      silent: "console.log('all fine');",
+      early: `${checker}check('a', () => {}); process.exit(0);`,
+      hidden: `${checker}check('bad', () => { throw new Error('boom'); }); process.exit(0);`,
+      cleared: `${checker}check('bad', () => { throw new Error('boom'); }); finish(); process.exitCode = 0;`,
+      'child-only': `import { spawnSync } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os';
+fs.writeFileSync(os.tmpdir() + '/child.js', ${JSON.stringify(passing())});
+process.exitCode = spawnSync(process.execPath, [os.tmpdir() + '/child.js'], { stdio: 'inherit' }).status;`,
+      good: passing(),
+    });
+    assert.equal(result.status, 1, result.output);
+    assert.deepEqual(result.passed, ['good']);
+    assert.deepEqual(result.failed, ['silent', 'early', 'hidden', 'cleared', 'child-only']);
+    assert.match(result.output, /FAIL silent .*counted no checks/);
+    assert.match(result.output, /FAIL child-only .*counted no checks/);
+  });
+
+  check("a file's own children may count checks too: only the file's count is read", () => {
+    const result = run({
+      parent: passing(`import { spawnSync } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os';
+fs.writeFileSync(os.tmpdir() + '/child.js', ${JSON.stringify(`${imported}const { check, finish } = createChecker(); check('bad', () => { throw new Error('expected'); }); finish();`)});
+if (spawnSync(process.execPath, [os.tmpdir() + '/child.js']).status !== 1) process.exitCode = 1;`),
+    });
+    assert.equal(result.status, 0, result.output);
+  });
+
+  check('a file that skipped its checks is named as not run, one that skipped some as passed; neither fails the run', () => {
+    const skipping = (more) => `${imported}const { check, skip, finish } = createChecker(); skip('needs a tool', 'not installed'); ${more} finish(); process.exit();`;
+    const files = { none: skipping(''), some: skipping("check('a', () => {});"), good: passing() };
+    const result = run(files);
+    assert.equal(result.status, 0, result.output);
+    assert.deepEqual(result.passed, ['some', 'good']);
+    assert.deepEqual(result.notRun, ['none']);
+    assert.deepEqual(result.failed, []);
+    assert.match(result.output, /^NOT RUN none /m);
+    assert.match(result.output, /^ok {3}some .*1 check\(s\) not run/m);
+    assert.match(result.output, /2 of 3 files passed, 0 failed, 1 not run, in/);
+    assert.match(result.output, /^Not run: none\nSome checks not run: some \(1\)$/m);
+    assert.match(run(files, { env: { GITHUB_ACTIONS: 'true' } }).output, /^::warning::Not run: none$/m);
   });
 
   check('a failing, a killed and a missing file each fail the run and are named, with their output', () => {
     const result = run({
-      good: '',
+      good: passing(),
       bad: "console.error('the reason it failed'); process.exitCode = 1;",
       killed: "process.kill(process.pid, 'SIGKILL'); await Bun.sleep(10_000);",
     }, { names: ['good', 'bad', 'killed', 'missing'] });
@@ -102,7 +151,7 @@ try {
 const child = spawn('sleep', ['60'], { stdio: 'ignore' });
 fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
 console.log('hanging now'); await Bun.sleep(60_000);`,
-        good: 'await Bun.sleep(50);',
+        good: passing('await Bun.sleep(50);'),
       }, { timeoutMs: 5000 });
       assert.equal(result.status, 1, result.output);
       assert.deepEqual(result.failed, ['hangs']);
@@ -120,9 +169,9 @@ console.log('hanging now'); await Bun.sleep(60_000);`,
     const pidFile = path.join(scratch, 'left-behind.pid');
     const startedAt = Date.now();
     const result = run({
-      leaves: `import { spawn } from 'node:child_process'; import fs from 'node:fs';
+      leaves: passing(`import { spawn } from 'node:child_process'; import fs from 'node:fs';
 const child = spawn('sleep', ['30'], { stdio: 'inherit', detached: true }); child.unref();
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); process.exit(0);`,
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`),
     });
     process.kill(Number(fs.readFileSync(pidFile, 'utf8')));
     assert.equal(result.status, 0, result.output);
@@ -148,9 +197,9 @@ fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); process.exit(0)
 
   check('each file has a TMPDIR of its own, removed after the run', () => {
     const record = path.join(scratch, 'tmpdirs.log');
-    const source = `import fs from 'node:fs'; import os from 'node:os';
+    const source = passing(`import fs from 'node:fs'; import os from 'node:os';
 if (fs.readdirSync(os.tmpdir()).length > 0) process.exitCode = 1;
-fs.writeFileSync(os.tmpdir() + '/leftover', ''); fs.appendFileSync(${JSON.stringify(record)}, os.tmpdir() + '\\n');`;
+fs.writeFileSync(os.tmpdir() + '/leftover', ''); fs.appendFileSync(${JSON.stringify(record)}, os.tmpdir() + '\\n');`);
     const result = run({ a: source, b: source });
     assert.equal(result.status, 0, result.output);
     const directories = fs.readFileSync(record, 'utf8').trim().split('\n');
@@ -183,16 +232,14 @@ fs.writeFileSync(os.tmpdir() + '/leftover', ''); fs.appendFileSync(${JSON.string
     assert.deepEqual(listProblems({ FAST: ['a', 'b'], SLOW: ['new'] }, files), []);
   });
 
-  check('a test file that keeps its own count, or never calls finish(), is a problem; every real one is fine (#94)', () => {
-    const imported = "import { createChecker } from './helpers/check.js';\n";
+  check('a test file that keeps its own count is a problem, whether or not it is run; every real one is fine (#94)', () => {
+    const importLine = "import { createChecker } from './helpers/check.js';\n";
     assert.deepEqual(checkerProblems({
       'own-count.test.js': 'let passed = 0;\nfinish();\n',
       'mentions-it.test.js': '// createChecker, one day\nfinish();\n',
-      'no-finish.test.js': `${imported}createChecker();\n// finish();\n`,
-      'good.test.js': `${imported}const { check, finish } = createChecker();\nfinish();\n`,
-      'wrapped.test.js': `${imported}const checker = createChecker();\nchecker.finish();\n`,
+      'good.test.js': `${importLine}const { check, finish } = createChecker();\nfinish();\n`,
       'helper.js': '',
-    }).map((problem) => problem.split(' ')[0]), ['mentions-it.test.js', 'no-finish.test.js', 'own-count.test.js']);
+    }).map((problem) => problem.split(' ')[0]), ['mentions-it.test.js', 'own-count.test.js']);
     const testFiles = fs.readdirSync(import.meta.dir).filter((name) => name.endsWith('.test.js'));
     assert.ok(testFiles.length > 100, 'control: the real files were read');
     assert.deepEqual(checkerProblems(Object.fromEntries(testFiles.map((name) => [name, fs.readFileSync(path.join(import.meta.dir, name), 'utf8')]))), []);

@@ -245,8 +245,13 @@ function installBarrier(spec) {
 }
 /** True when `promise` has not settled after `ms` (a save takes a few ms). */
 async function stillPending(promise, ms = 400) {
-  const pending = Symbol('pending');
-  return (await Promise.race([promise.then(() => null, () => null), new Promise((resolve) => setTimeout(() => resolve(pending), ms))])) === pending;
+  let timer;
+  const pending = new Promise((resolve) => { timer = setTimeout(resolve, ms, true); });
+  try {
+    return await Promise.race([promise.then(() => false, () => false), pending]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const checker = createChecker();
