@@ -19,7 +19,10 @@
  *     list no schema describes), which is shown read-only;
  *   - a block, card or reference dragged with the mouse onto a sibling list
  *     stays where it was, on the page and in the item modal, and one dragged
- *     within its list moves with its own keys.
+ *     within its list moves with its own keys; one brought back to its own row,
+ *     cancelled with Escape or dropped outside its list moves and saves nothing;
+ *   - an unsent edit is saved in the language it was typed in when the editor
+ *     switches language.
  *
  * Runs createServer() in this process (no git, no Astro preview).
  * CHROMIUM_PATH picks the browser, else a downloaded Playwright headless shell.
@@ -260,6 +263,20 @@ try {
     writeProjectFile(file, text);
   });
 
+  await check('an unsent edit is saved in the language it was typed in when the language is switched', async () => {
+    const text = (title) => `---\ntitle: ${title}\n---\n\n${title} body.\n`;
+    for (const locale of ['en', 'fr']) writeProjectFile(`src/content/pages/both.${locale}.md`, text(locale));
+    await open('pages', 'both');
+    for (const [from, to] of [['en', 'fr'], ['fr', 'en']]) {
+      await control('title').fill(`${from} edited`);
+      await page.locator(`.locale-tab[data-locale="${to}"]`).click(); // inside the autosave's delay
+      await waitForText(`src/content/pages/both.${from}.md`, text(from).replace(`title: ${from}`, `title: ${from} edited`));
+      await page.waitForFunction((title) => document.querySelector('#editorForm [name="title"]')?.value === title, to === 'en' ? 'en edited' : to);
+      if (to === 'fr') assert.equal(fs.readFileSync(filePath('src/content/pages/both.fr.md'), 'utf8'), text('fr'));
+    }
+    assert.equal(fs.readFileSync(filePath('src/content/pages/both.en.md'), 'utf8'), text('en').replace('title: en', 'title: en edited'));
+  });
+
   const previews = [];
   page.on('request', (request) => { if (request.url().startsWith('http://127.0.0.1:9/')) previews.push(new URL(request.url()).pathname); });
   const tabs = () => page.locator('.locale-tab:visible').allTextContents().then((names) => names.map((name) => name.trim().slice(0, 2)));
@@ -381,6 +398,47 @@ try {
   };
   // Tall enough for a list and its sibling to be in view together.
   await page.setViewportSize({ width: 1440, height: 2400 });
+  await check('a drag brought back to its own row, cancelled with Escape or dropped outside its list moves and saves nothing', async () => {
+    const before = fs.readFileSync(filePath('src/content/sides/both.en.json'), 'utf8');
+    const problems = [];
+    const centre = async (locator) => {
+      const box = await locator.boundingBox();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    };
+    const wander = async (x, y) => {
+      await page.mouse.move(x, y); // in one jump: nothing on the way changes the target
+      for (let step = 1; step <= 4; step++) await page.mouse.move(x + step, y);
+    };
+    const ENDINGS = {
+      'back on its own row': async (row) => wander(...await centre(row)),
+      Escape: async () => page.keyboard.press('Escape'),
+      'outside its list': async () => wander(...await centre(control('title'))),
+    };
+    for (const [left, , row, handle] of KINDS) {
+      for (const [ending, finishDrag] of Object.entries(ENDINGS)) {
+        await open('sides', 'both');
+        posts.length = 0;
+        const rows = page.locator(`#contentForm [data-field="${left}"] ${row}`);
+        const order = () => rows.allTextContents();
+        const shown = await order();
+        const dragged = await rows.nth(1).elementHandle();
+        await page.mouse.move(...await centre(rows.nth(1).locator(handle)));
+        await page.mouse.down();
+        const [x] = await centre(rows.first());
+        await wander(x, (await rows.first().boundingBox()).y + 4); // its top half: a real move
+        assert.equal(await page.locator('#contentForm').locator('.block-drop-indicator, .drop-before, .drop-after').count(), 1, `control: ${left} shows where it would land`);
+        await finishDrag(dragged);
+        await page.mouse.up();
+        await page.waitForTimeout(1300); // past the autosave
+        const now = await order();
+        if (JSON.stringify(now) !== JSON.stringify(shown) || posts.length > 0) problems.push(`${left}, ${ending}`);
+      }
+    }
+    const after = fs.readFileSync(filePath('src/content/sides/both.en.json'), 'utf8');
+    writeProjectFile('src/content/sides/both.en.json', before);
+    assert.deepEqual(problems, []);
+    assert.equal(after, before);
+  });
   await check('on the page: a row dragged onto a sibling list stays; within its list it moves', async () => {
     await open('sides', 'both');
     await dragEach(page.locator('#contentForm'), 'sibling');
