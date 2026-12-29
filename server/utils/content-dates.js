@@ -148,15 +148,17 @@ function refusesDateText(node) {
 
 /**
  * How well the site's zod reads one form of a date: 0 refused, 1 accepted but
- * lost (null or nothing), 2 made into something else (a .catch() default), 3
- * read as that date or kept as that text.
+ * lost (nothing, or what the schema makes of anything, as a .catch() does), 2
+ * made into something else, 3 read as that date or kept as that text.
  */
 async function readingOf(zodSchema, form, text, date) {
   const result = await askSchema(zodSchema, form);
   if (!result.success) return 0;
   const { data } = result;
   if (data === null || data === undefined) return 1;
-  return data === text || (data instanceof Date && data.getTime() === date.getTime()) ? 3 : 2;
+  if (data === text || (data instanceof Date && data.getTime() === date.getTime())) return 3;
+  const ofAnything = await askSchema(zodSchema, {});
+  return ofAnything.success && JSON.stringify(ofAnything.data) === JSON.stringify(data) ? 1 : 2;
 }
 
 /**
@@ -260,18 +262,36 @@ function originOfKey({ stored, candidates }, key) {
 }
 
 /**
+ * Beyond this many comparisons (a thousand rows edited in a list that lost a
+ * thousand), nothing is said of the rows that cannot be told apart.
+ */
+export const MAX_ROW_COMPARISONS = 1_000_000;
+
+/** The schemas that may hold a row, which tell a block of one type from another. */
+function kindOf(schemas, row) {
+  return schemas.flatMap((schema) => schemasHolding(schema, row)).map((parts) => parts[parts.length - 1]);
+}
+
+const sameNodes = (left, right) => left.length === right.length && left.every((node, index) => node === right[index]);
+
+/**
  * The origin of each item of `next`. A stored row it equals is the one it is,
  * and so is the row at its place when every other row is where it was. Any
  * other row was added, or edited while others moved or went: nothing says
- * which stored row it is, so it may be any that is left.
+ * which stored row it is, so it may be any that is left. A row the schemas
+ * tell from it (a block of another type) is never it.
+ * @param {Origin} origin - the list's
+ * @param {Array<*>} next
+ * @param {(index: number) => Array<Object|null>} schemasAt - an item's schemas
  * @returns {Array<Origin>}
  */
-function originsOfItems({ stored, candidates }, next) {
+function originsOfItems({ stored, candidates }, next, schemasAt) {
   const rows = candidates.filter(Array.isArray).flat();
   const unused = new Map();
   rows.forEach((row, index) => {
     const text = JSON.stringify(row);
-    unused.set(text, [...(unused.get(text) || []), index]);
+    if (unused.has(text)) unused.get(text).push(index);
+    else unused.set(text, [index]);
   });
   const nextTexts = next.map((item) => JSON.stringify(item));
   const places = next.map((_, index) => {
@@ -285,9 +305,21 @@ function originsOfItems({ stored, candidates }, next) {
   const left = [...unused.values()].flat().sort((one, other) => one - other);
   const onlyOneChanged = Array.isArray(stored) && stored.length === next.length && left.length === 1
     && places.every((place, index) => place === index || (place < 0 && left[0] === index));
-  return places.map((place) => {
+  const added = places.filter((place) => place < 0).length;
+  const leftRows = added * left.length > MAX_ROW_COMPARISONS ? [] : left.map((index) => rows[index]);
+  // Worked out once, since every item but a tuple's has the same schemas.
+  let leftKinds = null;
+  let kindSchemas = [];
+  return places.map((place, index) => {
     if (place >= 0) return originOf(rows[place]);
-    return onlyOneChanged ? originOf(rows[left[0]]) : { stored: undefined, candidates: left.map((index) => rows[index]) };
+    const schemas = schemasAt(index);
+    if (leftKinds === null || !sameNodes(kindSchemas, schemas)) {
+      kindSchemas = schemas;
+      leftKinds = leftRows.map((row) => kindOf(schemas, row));
+    }
+    const kind = kindOf(schemas, next[index]);
+    const possible = leftRows.filter((_, rowIndex) => sameNodes(leftKinds[rowIndex], kind));
+    return { stored: onlyOneChanged ? possible[0] : undefined, candidates: possible };
   });
 }
 
@@ -308,7 +340,8 @@ const isDate = (value) => value instanceof Date && !Number.isNaN(value.getTime()
  *   z.coerce.date() takes it. Only where the site is sure to read it better as
  *   a Date (an older release quoted the dates it wrote) is it one.
  * - Anywhere else it is a Date only if every schema that may hold it there is a
- *   date, and none reads it better as text.
+ *   date, and none reads it better as text. Deeper inside a z.preprocess()
+ *   that cannot be told, so it stays text there.
  *
  * @param {*} previous - the stored value
  * @param {*} next
@@ -320,18 +353,21 @@ export function datesAsStored(previous, next, schemas = []) {
   return withDates(originOf(previous), next, schemas, false);
 }
 
-/** @param {boolean} prepared - whether a z.preprocess() around it may turn date text into a Date */
-async function withDates(origin, next, schemas, prepared) {
+/**
+ * @param {boolean} prepared - whether a z.preprocess() around it may turn date text into a Date
+ * @param {number} [depth] - how deep in the entry it is: 1 for the entry's own keys
+ */
+async function withDates(origin, next, schemas, prepared, depth = 0) {
   if (Array.isArray(next) || isPlainObject(next)) {
     const holders = schemas.flatMap((schema) => schemasHolding(schema, next));
     const preparedHere = prepared || schemas.some(takesDateText);
     if (Array.isArray(next)) {
-      const origins = originsOfItems(origin, next);
-      return Promise.all(next.map((item, index) => withDates(origins[index], item, schemasOfItem(holders, index), preparedHere)));
+      const origins = originsOfItems(origin, next, (index) => schemasOfItem(holders, index));
+      return Promise.all(next.map((item, index) => withDates(origins[index], item, schemasOfItem(holders, index), preparedHere, depth + 1)));
     }
     // At once, so a schema that never answers costs a save one time limit.
     const values = await Promise.all(Object.entries(next).map(([key, value]) => (
-      withDates(originOfKey(origin, key), value, schemasOfKey(holders, key), preparedHere))));
+      withDates(originOfKey(origin, key), value, schemasOfKey(holders, key), preparedHere, depth + 1))));
     const restored = {};
     Object.keys(next).forEach((key, index) => setOwn(restored, key, values[index]));
     return restored;
@@ -350,5 +386,5 @@ async function withDates(origin, next, schemas, prepared) {
   if ((typeof stored === 'string' && dateFromText(stored)) || candidates.includes(next)) {
     return !prepared && gains.every((gain) => gain > 0) ? date : next;
   }
-  return schemas.every(isDateNode) && gains.every((gain) => gain >= 0) ? date : next;
+  return !(prepared && depth > 1) && schemas.every(isDateNode) && gains.every((gain) => gain >= 0) ? date : next;
 }

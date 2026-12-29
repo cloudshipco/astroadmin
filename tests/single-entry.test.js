@@ -211,6 +211,39 @@ try {
     }
   });
 
+  await check('a new entry gets no id or slug the schema refuses', async () => {
+    const created = { sharedSlug: { slug: 'shared', title: 'N' }, optionalId: { title: 'N' } };
+    for (const name of ['sharedSlug', 'sharedSlug3', 'optionalId', 'optionalId3']) {
+      const before = fs.readFileSync(filePath(`src/data/${name}.json`), 'utf8');
+      for (const start of [before, '[]\n']) {
+        writeProjectFile(`src/data/${name}.json`, start);
+        const { status, body } = await save(name, 'fresh', created[name.replace('3', '')]);
+        assert.equal(status, 200, name);
+        assert.deepEqual(body.validation, { status: 'valid', issues: [] }, `${name}: ${JSON.stringify(readJsonFile(`src/data/${name}.json`))}`);
+        assert.equal((await request('GET', `/api/content/${name}/fresh`)).status, 200, name);
+      }
+    }
+  });
+
+  await check('what a publish brings in while a save or a delete waits for it counts', async () => {
+    const { withCheckoutExclusive } = await import('../server/utils/checkout-lock.js');
+    const entry = (id) => ({ id, title: id });
+    const during = async (before, action, after) => {
+      writeProjectFile('src/data/raceList.json', json(before));
+      let waiting;
+      await withCheckoutExclusive(async () => {
+        waiting = action();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        writeProjectFile('src/data/raceList.json', json(after));
+      });
+      const { status } = await waiting;
+      return [status, readJsonFile('src/data/raceList.json').map(({ id }) => id)];
+    };
+    assert.deepEqual(await during([entry('a'), entry('b')], () => remove('raceList', 'a'), [entry('a')]), [409, ['a']]);
+    assert.deepEqual(await during([], () => save('raceList', 'mine', { title: 'M' }), [entry('theirs')]), [409, ['theirs']]);
+    assert.deepEqual(await during([entry('a')], () => remove('raceList', 'a'), [entry('a'), entry('b')]), [200, ['b']], 'control');
+  });
+
   await check('a missing file: the entry is created under its fixed name, and no other', async () => {
     assert.equal((await save('missing', 'other', { title: 'X' })).status, 409);
     assert.equal(fs.existsSync(filePath('src/data/missing.json')), false);

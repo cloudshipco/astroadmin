@@ -238,11 +238,12 @@ router.post('/:collection/:slug', async (req, res) => {
     const dataToStore = await dataToWrite(collection, data, req.body.blankOptionals);
 
     // Write content. A single-entry collection takes no second entry (#106).
-    const { refusal, result } = await saveUnlessRefused(collection, slug, () => writeContent(collection, slug, {
+    const { refusal, result } = await saveUnlessRefused(collection, slug, (guard) => writeContent(collection, slug, {
       data: dataToStore,
       ...bodyToWrite(req.body),
       type: type || 'content',
       saveOrder: parseSaveOrder(req.body.saveOrder),
+      guard,
     }, locale));
     if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
 
@@ -293,11 +294,12 @@ router.put('/:collection/:slug', async (req, res) => {
     // Write content. The entry may have been deleted since the check above, and
     // then this would create it, which a single-entry collection may refuse.
     const dataToStore = await dataToWrite(collection, data, req.body.blankOptionals);
-    const { refusal, result } = await saveUnlessRefused(collection, slug, () => writeContent(collection, slug, {
+    const { refusal, result } = await saveUnlessRefused(collection, slug, (guard) => writeContent(collection, slug, {
       data: dataToStore,
       ...bodyToWrite(req.body),
       type: type || 'content',
       saveOrder: parseSaveOrder(req.body.saveOrder),
+      guard,
     }, locale));
     if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
 
@@ -333,7 +335,7 @@ router.delete('/:collection/:slug', async (req, res) => {
     const { collection, slug } = req.params;
     const locale = await getLocaleFromRequest(req);
 
-    const { refusal, result } = await deleteUnlessRefused(collection, slug, locale, () => deleteContent(collection, slug, locale));
+    const { refusal, result } = await deleteUnlessRefused(collection, slug, locale, (guard) => deleteContent(collection, slug, locale, { guard }));
     if (refusal) return res.status(409).json({ success: false, error: 'Entry not deleted', message: refusal });
 
     res.json({
