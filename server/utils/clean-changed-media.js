@@ -3,15 +3,15 @@
  * the commit route stages anything, for files that did not come through the
  * upload route (copied in by hand, or uploaded before uploads were cleaned).
  *
- * Only media a push would newly make public is read: what differs between the
- * working tree and the last commit shared with the upstream, under the
- * configured git paths. Runs inside the caller's exclusive checkout hold.
+ * Only media a push would newly make public is read: what differs, under the
+ * configured git paths, between the working tree and what the branch's
+ * upstream is known to have. The caller says what that is (Publish's rebase
+ * asks the same, api/publish.js), so a photo the upstream has, or had before
+ * it was rewound, is not rewritten. Runs inside the caller's exclusive
+ * checkout hold.
  * Never stops a publish: a file that cannot be cleaned is logged and named in
  * a warning. So is one whose earlier version, in a commit about to be pushed,
  * holds a location: cleaning adds a commit, and never rewrites history.
- *
- * It also deletes what a server that stopped half way through writing a photo
- * left in the site (partialPathFor), before that can be committed.
  */
 
 import fs from 'fs/promises';
@@ -19,8 +19,9 @@ import path from 'path';
 import { getConfig } from '../config.js';
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from '../../ui/media-kinds.js';
 import { getAllowedGitPaths } from './git-paths.js';
-import { NO_DIFF_PROGRAMS, runGit, runGitSync } from './git-exec.js';
+import { NO_DIFF_PROGRAMS, runGit } from './git-exec.js';
 import { cleanMedia, findLocation } from './media-metadata.js';
+import { installFile } from './partial-files.js';
 
 // The library takes only the first two lists; a file added by hand can be more.
 const MEDIA_EXTENSIONS = new Set([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS, '.jfif', '.heic', '.heif', '.tif', '.tiff', '.dng', '.mov', '.m4v', '.3gp', '.mkv']);
@@ -31,21 +32,12 @@ const MAX_HISTORY_FILES = 200;
 const MAX_HISTORY_BYTES = 256 * 1024 * 1024;
 
 /**
- * Where a photo is written before it is renamed to its own name: beside it,
- * the one place sure to be on the same filesystem. Only ever there inside a
- * checkout hold, shared (`uploading`, api/images.js) or exclusive
- * (`cleaning`), so to whoever has the exclusive hold any such file was left
- * by a server that stopped.
- * @param {string} filePath
- * @param {'uploading'|'cleaning'} purpose
+ * What the branch's upstream has, as far as is known without asking it.
+ * @typedef {object} PushedState
+ * @property {boolean} isPushed - whether the branch has an upstream at all
+ * @property {string[]} known - commits the upstream is known to have had
+ * @property {string|null} base - the last of them the branch was on, else where the two part
  */
-export function partialPathFor(filePath, purpose) {
-  return path.join(path.dirname(filePath), `.${path.basename(filePath)}.${purpose}`);
-}
-function isPartial(file) {
-  const match = /^\.(.+)\.(?:uploading|cleaning)$/s.exec(path.basename(file));
-  return match !== null && isMedia(match[1]);
-}
 
 /**
  * @typedef {object} MediaWarning
@@ -66,23 +58,22 @@ function warningFor(file, code) {
   return { file, code, message: messages[code] };
 }
 
-/** Site-relative paths of files that are new or changed since the last commit the upstream has. */
-async function changedFiles(git, gitPaths) {
+/**
+ * Site-relative paths of files that are new or changed since the base; with
+ * none (no upstream, or nothing known of it), since the last commit.
+ */
+async function changedFiles(git, gitPaths, base) {
   const list = async (...args) => (await git.raw([...args, '--', ...gitPaths])).split('\0').filter(Boolean);
   const untracked = await list('ls-files', '-z', '--others', '--exclude-standard');
-  const commitOf = async (...args) => (await git.raw(args).catch(() => '')).trim();
-  const head = await commitOf('rev-parse', '--verify', '--quiet', 'HEAD');
+  const head = (await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD'])).trim();
   if (!head) return [...untracked, ...await list('ls-files', '-z', '--cached')];
-  // With no upstream, or one sharing no history, what the last commit lacks.
-  const base = await commitOf('merge-base', 'HEAD', '@{upstream}') || head;
-  const changed = await list('diff', ...NO_DIFF_PROGRAMS, '--name-only', '-z', '--relative', '--no-renames', '--diff-filter=d', base);
+  const changed = await list('diff', ...NO_DIFF_PROGRAMS, '--name-only', '-z', '--relative', '--no-renames', '--diff-filter=d', base ?? head);
   return [...new Set([...untracked, ...changed])];
 }
 
 /** @returns {Promise<MediaWarning|null>} */
 async function cleanFile(projectRoot, file) {
   const filePath = path.join(projectRoot, file);
-  const partialPath = partialPathFor(filePath, 'cleaning');
   try {
     const stats = await fs.lstat(filePath);
     if (!stats.isFile()) return null; // git stores a link, not what it points at
@@ -100,86 +91,70 @@ async function cleanFile(projectRoot, file) {
       return warningFor(file, 'not-checked');
     }
     if (status !== 'cleaned') return null;
-    // One git ignores is not among the changed files that removePartial saw.
-    await fs.rm(partialPath, { force: true });
-    await fs.writeFile(partialPath, buffer, { flag: 'wx', mode: stats.mode });
-    await fs.rename(partialPath, filePath);
+    await installFile(projectRoot, filePath, async (partialPath) => {
+      await fs.writeFile(partialPath, buffer);
+      await fs.chmod(partialPath, stats.mode);
+    });
     console.log(`Removed private metadata (${removed.join(', ')}) from ${file}`);
     return null;
   } catch (error) {
     console.error(`Could not check ${file} for a location:`, error);
-    await fs.rm(partialPath, { force: true }).catch(() => {});
-    return warningFor(file, 'not-checked');
-  }
-}
-
-/** Delete a half-written photo. @returns {Promise<MediaWarning|null>} */
-async function removePartial(projectRoot, file) {
-  try {
-    await fs.rm(path.join(projectRoot, file), { force: true });
-    console.log(`Removed a half-written file left by a server that stopped: ${file}`);
-    return null;
-  } catch (error) {
-    console.error(`Could not remove the half-written file ${file}:`, error);
     return warningFor(file, 'not-checked');
   }
 }
 
 /**
  * Every version of a media file, under the git paths, in the commits the
- * upstream does not have, whether or not it is in the last of them.
+ * upstream is not known to have, whether or not it is in the last of them.
  * @returns {Promise<Array<{id: string, file: string}>>}
  */
-async function unpushedVersions(projectRoot, git, gitPaths) {
-  const ask = async (...args) => (await git.raw(args).catch(() => '')).trim();
-  const branch = await ask('symbolic-ref', '--quiet', 'HEAD');
-  if (!branch.startsWith('refs/heads/') || !await ask('rev-parse', '--verify', '--quiet', 'HEAD^{commit}')) return [];
-  if (!await ask('config', '--get', `branch.${branch.slice('refs/heads/'.length)}.remote`)) return []; // pushed nowhere
-  const upstream = await ask('rev-parse', '--verify', '--quiet', '@{upstream}^{commit}');
-  // The admin's own record too (api/publish.js): a branch whose remote is a
-  // URL has no @{upstream}. With neither, nothing is known to be pushed.
-  const objects = await runGit(projectRoot, [
-    'rev-list', '--objects', 'HEAD', '--not', ...(upstream ? [upstream] : []), '--glob=refs/astroadmin/upstream/*', '--', ...gitPaths,
-  ], { maxBuffer: 64 * 1024 * 1024 });
-  const prefix = (await git.raw(['rev-parse', '--show-prefix'])).trim();
-  const versions = [];
-  for (const line of objects.split('\n')) {
-    const space = line.indexOf(' ');
-    const file = space === -1 ? '' : line.slice(space + 1);
-    if (isMedia(file) && file.startsWith(prefix)) versions.push({ id: line.slice(0, space), file: file.slice(prefix.length) });
+async function unpushedVersions(git, gitPaths, { isPushed, known }) {
+  if (!isPushed || !(await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).trim()) return [];
+  const range = ['--full-history', 'HEAD', '--not', ...known, '--', ...gitPaths];
+  // rev-list has the objects that are new, but cuts a name at a line break;
+  // log has the names, with what a merge brought from the upstream too.
+  const newObjects = new Set((await git.raw(['rev-list', '--objects', ...range])).split('\n').map((line) => line.split(' ')[0]));
+  const fields = (await git.raw(['log', '--format=', '--raw', '-z', '-m', '--root', '--no-abbrev', '--no-renames', '--relative', ...NO_DIFF_PROGRAMS, ...range])).split('\0');
+  const versions = new Map();
+  for (let index = 0; index + 1 < fields.length; index++) {
+    // `:<mode> <mode> <id> <id> <status>`, then the name. Files only: not links.
+    const change = /^\s*:\d+ 100\d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]/.exec(fields[index]);
+    if (!/^\s*:\d+ \d+ /.test(fields[index])) continue;
+    const file = fields[++index];
+    if (change && isMedia(file) && newObjects.has(change[1])) versions.set(`${change[1]} ${file}`, { id: change[1], file });
   }
-  return versions;
+  return [...versions.values()];
 }
 
 /**
  * Warnings for the versions of files about to be pushed that say where they
  * were taken. A clean copy committed on top does not take them back.
- * @param {Set<string>} alreadyNamed - files a warning says this of as they are now
+ * @param {MediaWarning[]} current - what is said of the files as they are now
  * @returns {Promise<MediaWarning[]>}
  */
-async function historyWarnings(projectRoot, git, gitPaths, alreadyNamed) {
-  const versions = await unpushedVersions(projectRoot, git, gitPaths);
-  if (versions.length === 0) return [];
-  // `<id> <type> <size>` a line; a folder named like a photo is a tree.
-  const descriptions = runGitSync(projectRoot, ['cat-file', '--batch-check'], {
-    input: versions.map(({ id }) => `${id}\n`).join(''), encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024,
-  }).split('\n').map((line) => line.split(' '));
+async function historyWarnings(projectRoot, git, gitPaths, pushedState, current) {
+  const isNamed = (file, code) => current.some((warning) => warning.file === file && warning.code === code);
   const located = new Set();
   let complete = true;
   let filesLeft = MAX_HISTORY_FILES;
   let bytesLeft = MAX_HISTORY_BYTES;
-  for (const [index, { id, file }] of versions.entries()) {
-    const [, type, sizeText] = descriptions[index];
-    const size = Number(sizeText);
-    if (type !== 'blob' || located.has(file) || alreadyNamed.has(file)) continue;
-    if (size > MAX_CHECKED_SIZE || size > bytesLeft || filesLeft === 0) {
+  for (const { id, file } of await unpushedVersions(git, gitPaths, pushedState)) {
+    if (located.has(file) || isNamed(file, 'location-not-removed')) continue;
+    try {
+      const size = filesLeft > 0 ? Number(await runGit(projectRoot, ['cat-file', '-s', id])) : Infinity;
+      if (size > MAX_CHECKED_SIZE || size > bytesLeft) {
+        complete = false;
+        continue;
+      }
+      filesLeft--;
+      bytesLeft -= size;
+      const { location, parsed } = findLocation(await runGit(projectRoot, ['cat-file', 'blob', id], { encoding: 'buffer', maxBuffer: MAX_CHECKED_SIZE + 1 }));
+      if (location) located.add(file);
+      else if (!parsed && !isNamed(file, 'not-checked')) complete = false;
+    } catch (error) {
+      console.error(`Could not read an earlier version of ${file} (${id}):`, error.message);
       complete = false;
-      continue;
     }
-    filesLeft--;
-    bytesLeft -= size;
-    const bytes = await runGit(projectRoot, ['cat-file', 'blob', id], { encoding: 'buffer', maxBuffer: MAX_CHECKED_SIZE + 1 });
-    if (findLocation(bytes).location) located.add(file);
   }
   if (located.size > 0) console.warn(`Commits about to be pushed hold a location in: ${[...located].join(', ')}`);
   const warnings = [...located].map((file) => warningFor(file, 'location-in-history'));
@@ -190,25 +165,22 @@ async function historyWarnings(projectRoot, git, gitPaths, alreadyNamed) {
 /**
  * Clean every new or changed media file about to be committed.
  * @param {import('simple-git').SimpleGit} git - a client rooted in the site
+ * @param {PushedState} pushedState
  * @returns {Promise<MediaWarning[]>} one for each file that may still hold a location
  */
-export async function cleanChangedMedia(git) {
+export async function cleanChangedMedia(git, pushedState) {
   const warnings = [];
   try {
     const fullConfig = await getConfig();
     const { projectRoot } = fullConfig.paths;
     const gitPaths = getAllowedGitPaths(fullConfig);
-    if (gitPaths.length === 0) return [];
-    const add = (warning) => {
+    if (gitPaths.length === 0 || fullConfig.images?.stripLocation === false) return [];
+    for (const file of (await changedFiles(git, gitPaths, pushedState.base)).filter(isMedia)) {
+      const warning = await cleanFile(projectRoot, file);
       if (warning) warnings.push(warning);
-    };
-    const files = await changedFiles(git, gitPaths);
-    for (const file of files.filter(isPartial)) add(await removePartial(projectRoot, file));
-    if (fullConfig.images?.stripLocation === false) return warnings;
-    for (const file of files.filter(isMedia)) add(await cleanFile(projectRoot, file));
-    const stuck = new Set(warnings.filter(({ code }) => code === 'location-not-removed').map(({ file }) => file));
+    }
     try {
-      warnings.push(...await historyWarnings(projectRoot, git, gitPaths, stuck));
+      warnings.push(...await historyWarnings(projectRoot, git, gitPaths, pushedState, warnings));
     } catch (error) {
       console.error('Could not check the commits about to be pushed for a location:', error);
       warnings.push(warningFor(null, 'history-not-checked'));

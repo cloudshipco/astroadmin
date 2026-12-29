@@ -211,7 +211,7 @@ try {
   });
   await check("the publish fetch does not recurse into a submodule's repository", async () => {
     const remoteHead = git(subRemote, 'rev-parse', 'main');
-    await commitInCheckout(createGitClient(configFor(fetchSite, { allowLocalRemote: true })), null, { rebase: () => true });
+    await commitInCheckout(configFor(fetchSite), createGitClient(configFor(fetchSite, { allowLocalRemote: true })), null, { rebase: () => true });
     assert.equal(git(fetchSite, 'rev-parse', 'FETCH_HEAD'), remoteHead, 'positive control: the fetch ran');
     assert.equal(ran('submodule-upload-pack'), false, "the submodule's uploadpack ran");
   });
@@ -362,7 +362,7 @@ export const collections = {
       const client = createGitClient(nestedConfig);
       const outcome = route === 'publish'
         ? await pushIfAstroAccepts(nestedConfig, client, { commit: commitPaths(client) })
-        : await commitInCheckout(client, commitPaths(client));
+        : await commitInCheckout(nestedConfig, client, commitPaths(client));
       assert.equal(outcome.blocked, true, JSON.stringify(outcome));
       assert.equal(outcome.blockedReason, 'submodules');
       assert.equal(outcome.commitResult, null);
