@@ -31,5 +31,9 @@ export function isLibraryImagePath(path) {
 /** The ImageMetadata of the library image at `path`, or undefined when the glob has no such file. */
 export async function loadLibraryImage(path) {
   const load = LIBRARY_IMAGES[`/public${path}`];
-  return load === undefined ? undefined : (await load()).default;
+  if (load === undefined) return undefined;
+  const image = (await load()).default;
+  // The integration's plugin makes it a function that readies the original for
+  // Astro's image step; without the plugin it is Astro's ImageMetadata.
+  return typeof image === 'function' ? image() : image;
 }
