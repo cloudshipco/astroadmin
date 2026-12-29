@@ -120,6 +120,7 @@ const LABELS = '{ "word": "Hello", "list": ["news", "reviews"], "nothing": null,
 const UNTOUCHED = [
   ['pages/plain', 'src/content/pages/plain.en.md', "---\nheroImage_alt:   ''\ntitle: 'Plain'  # a note\nextra: {a: 1}\n---\n\nBody.\n\n"],
   ['loose/data', 'src/content/loose/data.en.json', '{\n  "title": "Loose",\n  "list": ["b", "a"],\n  "none": null\n}\n'],
+  ['loose/tight', 'src/content/loose/tight.en.json', '{"title":"Tight","size":1.0,\n\n    "list":[ 1,2 ]}'],
   ['lists/names', 'src/content/lists/names.en.json', '[ {"detail": {"tone": "calm", "x": 1}, "name": "N"} ]\n'],
   ['words/few', 'src/content/words/few.en.json', '["one",   "two"]\n'],
   ['news/first', 'src/data/news.json', NEWS],
@@ -281,7 +282,7 @@ try {
     for (let attempt = 0; attempt < 40 && previews.length === 0; attempt++) await page.waitForTimeout(50);
     assert.deepEqual([...new Set(previews)], ['/news/first']);
     await control('title').fill('Hi');
-    await waitForText('src/data/news.json', NEWS.replace('"Hello"', '"Hi"').replace('{ "title": "Hi" }', '{\n    "title": "Hi"\n  }'));
+    await waitForText('src/data/news.json', NEWS.replace('"Hello"', '"Hi"'));
 
     // A new entry of it, straight from a page with tabs, has none either.
     await pick('pages/home', 'home');
