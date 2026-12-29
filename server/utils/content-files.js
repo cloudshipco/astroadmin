@@ -21,7 +21,8 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { getConfig } from '../config.js';
-import { orderLike, parseFrontmatter, removeJsonMember, serializeJson, serializeMarkdown, setJsonMember } from './content-format.js';
+import { orderLike, parseFrontmatter, serializeJson, serializeMarkdown } from './content-format.js';
+import { setOwn } from './content-dates.js';
 import { fileEntryId, fileLoaderItems, isEntryKey, isKeyedCollection } from './file-loader-items.js';
 import { loadSchemas } from './collections.js';
 import {
@@ -40,6 +41,7 @@ import {
   UneditableCollectionError,
 } from './glob-files.js';
 import { withCheckoutWrite } from './checkout-lock.js';
+import { createTaskQueue } from './task-queue.js';
 import { saveOrderVerdict, recordWrittenSave } from './save-order.js';
 
 async function getI18n() {
@@ -114,7 +116,7 @@ async function findExistingFile(baseDirectory, paths) {
 // Write safety: per-file serialization + atomic replace
 // ---------------------------------------------------------------------------
 
-const fileWriteQueues = new Map();
+const queueFor = createTaskQueue();
 
 /**
  * Serialize tasks targeting the same file so read-modify-write cycles (a
@@ -122,14 +124,7 @@ const fileWriteQueues = new Map();
  * also a checkout write, so it never runs while publish commits and rebases.
  */
 function withFileWriteQueue(filePath, task) {
-  const previous = fileWriteQueues.get(filePath) || Promise.resolve();
-  const run = previous.catch(() => {}).then(() => withCheckoutWrite(task));
-  fileWriteQueues.set(filePath, run);
-  const cleanup = () => {
-    if (fileWriteQueues.get(filePath) === run) fileWriteQueues.delete(filePath);
-  };
-  run.then(cleanup, cleanup);
-  return run;
+  return queueFor(filePath, () => withCheckoutWrite(task));
 }
 
 /**
@@ -252,15 +247,6 @@ function withEntryIdentity(storedItem, arr, entryId, entryData) {
 /** The index of the item whose entry id (fileEntryId) is `entryId`, or -1. */
 function findEntryIndex(arr, entryId) {
   return arr.findIndex((item) => fileEntryId(item) === entryId);
-}
-
-/**
- * The array as file text. Given the text it replaces, unchanged entries keep
- * their original text and changed ones follow the file's style
- * (content-format.js); without it, plain two-space JSON.
- */
-function serializeFileCollection(arr, originalText = null) {
-  return serializeJson(arr, originalText);
 }
 
 /** The current text of a file, or null if it does not exist. */
@@ -405,7 +391,7 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
  * the on-disk format has exactly one definition.
  */
 export async function writeFileCollectionArray(filePath, array) {
-  await withFileWriteQueue(filePath, () => atomicWriteFile(filePath, serializeFileCollection(array)));
+  await withFileWriteQueue(filePath, () => atomicWriteFile(filePath, serializeJson(array)));
   return { filePath };
 }
 
@@ -420,7 +406,8 @@ function keyedCollectionText(parsed, raw, entryId, entryData) {
     throw new ContentPathError('This name is reserved in this file');
   }
   const stored = findFileEntry(parsed, entryId);
-  return setJsonMember(raw, entryId, stored ? orderLike(stored.data, entryData) : entryData);
+  setOwn(parsed, entryId, stored ? orderLike(stored.data, entryData) : entryData);
+  return serializeJson(parsed, raw);
 }
 
 /** An array file's text with one entry replaced in place, or added last. */
@@ -434,7 +421,7 @@ function listCollectionText(arr, raw, entryId, entryData) {
   } else {
     arr.push(next);
   }
-  return serializeFileCollection(arr, raw);
+  return serializeJson(arr, raw);
 }
 
 async function writeFileCollectionEntry(info, entryId, entryData, saveOrder = null) {
@@ -482,11 +469,11 @@ async function deleteFileCollectionEntry(info, entryId) {
       throw new Error(`Content not found: ${entryId}`);
     }
     if (isKeyedCollection(parsed)) {
-      await atomicWriteFile(filePath, removeJsonMember(raw, entryId));
-      return;
+      delete parsed[entryId];
+    } else {
+      parsed.splice(findEntryIndex(parsed, entryId), 1);
     }
-    parsed.splice(findEntryIndex(parsed, entryId), 1);
-    await atomicWriteFile(filePath, serializeFileCollection(parsed, raw));
+    await atomicWriteFile(filePath, serializeJson(parsed, raw));
   });
   return { deleted: filePath, locale: null };
 }

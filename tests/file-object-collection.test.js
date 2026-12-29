@@ -181,7 +181,7 @@ try {
 
   await check('__proto__ is an ordinary key: saved and deleted in place, no prototype touched', async () => {
     await ok('PUT', entryUrl('people', '__proto__'), { data: { name: 'Edited' } });
-    assert.equal(people(), PEOPLE_JSON.replace('{ "name": "Proto" }', '{\n        "name": "Edited"\n    }'));
+    assert.equal(people(), PEOPLE_JSON.replace('{ "name": "Proto" }', '{ "name": "Edited" }'));
     assert.equal({}.name, undefined);
     await ok('DELETE', entryUrl('people', '__proto__'));
     assert.equal(people(), PEOPLE_JSON.replace('    "__proto__": { "name": "Proto" },\n', ''));
@@ -211,7 +211,7 @@ try {
   await check('a CRLF file keeps its line endings and its order', async () => {
     await ok('PUT', entryUrl('crlf', '1'), { data: { name: 'Uno' } });
     assert.equal(fs.readFileSync(inProject('src/content/crlf.json'), 'utf8'),
-      '{\r\n  "9": { "name": "Nine" },\r\n  "1": {\r\n    "name": "Uno"\r\n  }\r\n}\r\n');
+      '{\r\n  "9": { "name": "Nine" },\r\n  "1": { "name": "Uno" }\r\n}\r\n');
   });
 
   await check('a $schema string is not an entry, and cannot be written over', async () => {

@@ -16,8 +16,15 @@
  *   `.trim()`s the dumped YAML, so the fallback lost them too, unchecked.
  * - an own `__proto__` key (valid JSON and YAML data) was assigned into `{}`,
  *   which calls the prototype setter, so the key vanished from the save.
+ *
+ * And a JSON file keeps the bytes of everything an edit did not change, at any
+ * depth: in the derived site's page and in files of varied layout, editing each
+ * string in turn changes that string's bytes only (numbers JavaScript cannot
+ * hold, `1.0`, `-0`, escapes, repeated and number-like keys, CRLF, tabs, one
+ * line).
  */
 
+import fs from 'node:fs';
 import assert from 'node:assert';
 import matter from 'gray-matter';
 import { serializeMarkdown, serializeJson, orderLike, sameValue } from '../server/utils/content-format.js';
@@ -180,6 +187,113 @@ check('serializeMarkdown writes an own __proto__ key, edited or not', () => {
   }
   const fresh = serializeMarkdown('body\n', JSON.parse('{"title":"B","__proto__":{"x":1}}'), null);
   assert.deepEqual(Object.keys(readBack(fresh).data), ['title', '__proto__'], fresh);
+});
+
+// --- JSON: only the edited bytes change ------------------------------------------
+
+const fixtureText = fs.readFileSync(new URL('./fixtures/derived-blocks-site/src/content/pages/sample.json', import.meta.url), 'utf8');
+const pretty = (indent) => JSON.stringify(JSON.parse(fixtureText), null, indent);
+// What JavaScript cannot hold, or would write another way, at every depth.
+const ODD = '{"id":9007199254740993,"price":1.200,"minus":-0,"exp":3e3,"code":"\\u0041\\/b","10":1,"2":[1.0, 2.50],"dup":1,"dup":2,"title":"Old"}';
+const LAYOUTS = {
+  'the derived site\'s page': fixtureText,
+  'four spaces, CRLF, no final newline': pretty(4).replace(/\n/g, '\r\n'),
+  'tabs, two final newlines': `${pretty('\t')}\n\n`,
+  'one line, no spaces': JSON.stringify(JSON.parse(fixtureText)),
+  'odd tokens on one line': ODD,
+  'odd tokens nested, uneven spacing': `{ "title" : "Old" ,\n\n   "deep":{"list":[ ${ODD},${ODD.replace('Old', 'Two')} ,\t"x\\u00e9"],"empty":{ } },\r\n"last" :[ ]}\n`,
+  'a list at the root': ` [\n  ${ODD},\n\n  { "id": "b",   "title": "Two", "rows": [ {"n": 1.0, "title": "Row"} ] }\n]`,
+};
+
+/** Every string value's place: how to reach it in the data, and its token in the text. */
+function stringTokens(text) {
+  const tokens = [];
+  let position = 0;
+  const skip = () => { while (/[\s,:]/.test(text[position])) position++; };
+  const string = () => {
+    const start = position++;
+    while (text[position] !== '"') position += text[position] === '\\' ? 2 : 1;
+    position++;
+    return text.slice(start, position);
+  };
+  const walk = (keys) => {
+    skip();
+    const opener = text[position];
+    if (opener === '"') {
+      const start = position;
+      const token = string();
+      tokens.push({ keys, start, token });
+    } else if (opener === '{' || opener === '[') {
+      position++;
+      for (let index = 0; ; index++) {
+        skip();
+        if (text[position] === '}' || text[position] === ']') break;
+        walk([...keys, opener === '{' ? JSON.parse(string()) : index]);
+      }
+      position++;
+    } else while (/[^\s,\]}]/.test(text[position] ?? ',')) position++;
+  };
+  walk([]);
+  return tokens;
+}
+
+for (const [label, original] of Object.entries(LAYOUTS)) {
+  check(`JSON, ${label}: editing any one string changes only its bytes`, () => {
+    const tokens = stringTokens(original);
+    assert.ok(tokens.length > 1, 'control: the text holds strings');
+    for (const { keys, start, token } of tokens) {
+      const data = JSON.parse(original);
+      const parent = keys.slice(0, -1).reduce((node, key) => node[key], data);
+      parent[keys[keys.length - 1]] = 'Edited "now"';
+      const expected = `${original.slice(0, start)}"Edited \\"now\\""${original.slice(start + token.length)}`;
+      assert.equal(serializeJson(orderLike(JSON.parse(original), data), original), expected, keys.join('.'));
+    }
+  });
+  check(`JSON, ${label}: the same data is the same bytes`, () => {
+    assert.equal(serializeJson(JSON.parse(original), original), original);
+  });
+}
+
+/** `original` saved with `edit` made to its data; the text holds exactly that data. */
+function editedJson(original, edit) {
+  const data = JSON.parse(original);
+  const next = edit(data) ?? data;
+  const text = serializeJson(next, original);
+  assert.deepEqual(JSON.parse(text), JSON.parse(JSON.stringify(next)));
+  return text;
+}
+
+check('JSON: a key added, removed and changed inside an entry leaves its other bytes', () => {
+  const original = `[\n  {"a": 1.0, "drop": [1],\n   "big": 9007199254740993, "drop": 2, "in": {"x": 1e2}}\n]\n`;
+  assert.equal(editedJson(original, (data) => { delete data[0].drop; }), `[\n  {"a": 1.0, "big": 9007199254740993, "in": {"x": 1e2}}\n]\n`);
+  assert.equal(editedJson(original, (data) => { data[0].in.y = 'n'; }), original.replace('1e2}', '1e2, "y": "n"}'));
+  assert.equal(editedJson(original, (data) => { data[0].a = null; }), original.replace('1.0', 'null'));
+  assert.equal(editedJson(original, (data) => { data[0].drop = 3; }), original.replace('"drop": 2', '"drop": 3'));
+});
+
+check('JSON: rows of a nested list added, deleted, moved and edited keep the other rows\' bytes', () => {
+  const original = '{\n  "rows": [\n    {"n": 1.0, "t": "a"},\n    {"n": 9007199254740993, "t": "b"},\n    {"n": 3.0, "t": "c"}\n  ]\n}\n';
+  assert.equal(editedJson(original, (data) => { data.rows.splice(0, 1); }), original.replace('    {"n": 1.0, "t": "a"},\n', ''));
+  assert.equal(editedJson(original, (data) => { data.rows.splice(2, 1); }), original.replace(',\n    {"n": 3.0, "t": "c"}', ''));
+  assert.equal(editedJson(original, (data) => { data.rows.reverse(); }),
+    '{\n  "rows": [\n    {"n": 3.0, "t": "c"},\n    {"n": 9007199254740993, "t": "b"},\n    {"n": 1.0, "t": "a"}\n  ]\n}\n');
+  // Which row was edited cannot be told once another is gone; its number is kept.
+  const both = editedJson(original, (data) => { data.rows.splice(0, 1); data.rows[0].t = 'edited'; });
+  assert.match(both, /"n": 9007199254740993,\s+"t": "edited"/);
+  assert.ok(both.includes('\n    {"n": 3.0, "t": "c"}\n'), both);
+  const added = editedJson(original, (data) => { data.rows.push({ n: 4, t: 'd' }); });
+  assert.ok(added.startsWith(original.slice(0, original.lastIndexOf('\n  ]'))), added);
+  assert.equal(editedJson(original, (data) => { data.rows = []; }), '{\n  "rows": []\n}\n');
+});
+
+check('JSON: rows JavaScript reads as the same keep their own text when one is edited', () => {
+  const original = '[{"n":9007199254740992},{"n":9007199254740993}]';
+  assert.equal(editedJson(original, (data) => { data[0].n = 1; }), original.replace('9007199254740992', '1'));
+});
+
+check('JSON: a new row or key in a one-line file is written on that line', () => {
+  assert.equal(editedJson('[{"id":"a","n":1.0}]', (data) => { data.push({ id: 'b', tags: ['x', 'y'] }); }), '[{"id":"a","n":1.0},{"id":"b","tags":["x","y"]}]');
+  assert.equal(editedJson('{"a": 1.0}', (data) => { data.b = { c: [] }; }), '{"a": 1.0, "b": {"c": []}}');
 });
 
 finish();

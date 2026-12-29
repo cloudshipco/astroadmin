@@ -10,8 +10,8 @@
  *
  * - keys that already existed keep their position; new keys are appended
  *   (`orderLike`);
- * - an unchanged file() entry, or an unchanged frontmatter key, keeps its
- *   original text byte for byte;
+ * - an unchanged value in a JSON file, at any depth, or an unchanged
+ *   frontmatter key keeps its original text byte for byte;
  * - a value that was a YAML timestamp stays one, and a new value the schema
  *   says is a date becomes one (content-dates.js): a date-only one is written
  *   unquoted and date-only;
@@ -85,117 +85,227 @@ export function sameValue(left, right) {
 // ---------------------------------------------------------------------------
 
 /**
- * The file's indentation unit and whether it writes arrays of plain values on
- * one line (`"skills": ["a", "b"]`) rather than one item per line.
- * @returns {{indent: string, inlineArrays: boolean}}
+ * How a file writes JSON: its indentation unit, whether it writes arrays of
+ * plain values on one line (`"skills": ["a", "b"]`) rather than one item per
+ * line, whether it is all on one line, whether it puts a space after `:`, and
+ * its line ending.
+ * @returns {{indent: string, inlineArrays: boolean, oneLine: boolean, space: string, newline: string}}
  */
-export function detectJsonStyle(originalText) {
-  const text = typeof originalText === 'string' ? originalText.replace(/\r\n/g, '\n') : originalText;
-  const indentMatch = typeof text === 'string' ? text.match(/\n([ \t]+)\S/) : null;
-  const indent = indentMatch ? indentMatch[1] : DEFAULT_INDENT;
+function detectJsonStyle(originalText) {
+  const text = originalText.replace(/\r\n/g, '\n');
+  const indentMatch = text.match(/\n([ \t]+)\S/);
   const plainItem = String.raw`(?:"(?:[^"\\\n]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)`;
   const inline = new RegExp(String.raw`\[[ \t]*${plainItem}(?:[ \t]*,[ \t]*${plainItem})*[ \t]*\]`);
   const multiline = new RegExp(String.raw`\[[ \t]*\n\s*${plainItem}\s*(?:,\s*${plainItem}\s*)*\]`);
-  const inlineArrays = typeof text === 'string' && inline.test(text) && !multiline.test(text);
-  return { indent, inlineArrays };
-}
-
-function isPlainJsonValue(value) {
-  return value === null || ['string', 'number', 'boolean'].includes(typeof value);
-}
-
-/**
- * JSON.stringify(value, null, indent), except that with `inlineArrays` an array
- * of plain values is written on one line. `prefix` is the current line's
- * indentation.
- */
-export function formatJson(value, style, prefix = '') {
-  if (value && typeof value.toJSON === 'function') value = value.toJSON();
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    const items = value.map((item) => (item === undefined || typeof item === 'function' ? null : item));
-    if (style.inlineArrays && items.every(isPlainJsonValue)) {
-      return `[${items.map((item) => JSON.stringify(item)).join(', ')}]`;
-    }
-    const inner = prefix + style.indent;
-    return `[\n${items.map((item) => inner + formatJson(item, style, inner)).join(',\n')}\n${prefix}]`;
-  }
-  if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value).filter(([, item]) => item !== undefined && typeof item !== 'function');
-    if (entries.length === 0) return '{}';
-    const inner = prefix + style.indent;
-    return `{\n${entries.map(([key, item]) => `${inner}${JSON.stringify(key)}: ${formatJson(item, style, inner)}`).join(',\n')}\n${prefix}}`;
-  }
-  return JSON.stringify(value);
-}
-
-/**
- * The text span of each top-level element of a JSON array (or, with `opener`
- * '{', of each `"key": value` member of an object), or null when the text is
- * not one.
- * @param {string} text
- * @param {'['|'{'} [opener]
- * @returns {{open: number, close: number, spans: Array<[number, number]>}|null}
- */
-function topLevelElementSpans(text, opener = '[') {
-  const closer = opener === '[' ? ']' : '}';
-  const open = text.indexOf(opener);
-  if (open < 0 || text.slice(0, open).trim().replace(/^﻿/, '') !== '') return null;
-  const spans = [];
-  let position = open + 1;
-  const skipSpace = () => {
-    while (position < text.length && /\s/.test(text[position])) position++;
+  return {
+    indent: indentMatch ? indentMatch[1] : DEFAULT_INDENT,
+    inlineArrays: inline.test(text) && !multiline.test(text),
+    oneLine: !text.trim().includes('\n') && !/^\s*(?:\[\s*\]|\{\s*\})\s*$/.test(text),
+    space: /"[ \t]*:\S/.test(text) && !/"[ \t]*:[ \t]/.test(text) ? '' : ' ',
+    newline: originalText.includes('\r\n') ? '\r\n' : '\n',
   };
-  skipSpace();
-  if (text[position] === closer) return { open, close: position, spans };
-  while (position < text.length) {
-    skipSpace();
-    const start = position;
+}
+
+const isContainer = (value) => value !== null && typeof value === 'object';
+
+/** A JSON value as text to compare by: the same whatever order its keys are in. */
+function comparable(value) {
+  return JSON.stringify(value, (_, item) => {
+    if (!isPlainObject(item)) return item;
+    const sorted = {};
+    for (const name of Object.keys(item).sort()) setOwn(sorted, name, item[name]);
+    return sorted;
+  });
+}
+
+/**
+ * Where a JSON container's parts stand in its text: each array item, or each
+ * `"key": value` member with its key and where its value starts.
+ * @param {string} text - a valid JSON array or object, nothing around it
+ * @returns {{close: number, parts: Array<{start: number, end: number, valueStart: number, key?: string, colon?: string}>}}
+ */
+function containerLayout(text) {
+  const parts = [];
+  const close = text.length - 1;
+  let position = 1;
+  while (position < close) {
     let depth = 0;
     let inString = false;
-    for (; position < text.length; position++) {
-      const character = text[position];
-      if (inString) {
-        if (character === '\\') position++;
-        else if (character === '"') inString = false;
-        continue;
-      }
-      if (character === '"') inString = true;
-      else if (character === '[' || character === '{') depth++;
-      else if (character === ']' || character === '}') {
-        if (depth === 0) break;
-        depth--;
-      } else if (character === ',' && depth === 0) break;
-    }
     let end = position;
-    while (end > start && /\s/.test(text[end - 1])) end--;
-    spans.push([start, end]);
-    if (text[position] === closer) return { open, close: position, spans };
-    if (text[position] !== ',') return null;
-    position++;
+    for (; end < close; end++) {
+      const character = text[end];
+      if (inString) {
+        if (character === '\\') end++;
+        else if (character === '"') inString = false;
+      } else if (character === '"') inString = true;
+      else if (character === '[' || character === '{') depth++;
+      else if (character === ']' || character === '}') depth--;
+      else if (character === ',' && depth === 0) break;
+    }
+    const whole = text.slice(position, end);
+    const trimmed = whole.trim();
+    if (trimmed !== '') {
+      const start = position + whole.indexOf(trimmed);
+      const part = { start, end: start + trimmed.length, valueStart: start };
+      if (text[0] === '{') {
+        const [, keyText, colon] = trimmed.match(/^("(?:[^"\\]|\\.)*")(\s*:\s*)/);
+        Object.assign(part, { key: JSON.parse(keyText), colon, valueStart: start + keyText.length + colon.length });
+      }
+      parts.push(part);
+    }
+    position = end + 1;
   }
-  return null;
+  return { close, parts };
 }
 
-/** New JSON text with the line endings of the file it goes into. */
-function withNewlinesOf(originalText, text) {
-  return originalText.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
-}
+/**
+ * A stored JSON value with its text. What it holds, and what it compares by,
+ * are worked out once: a list edited beyond recognition asks many times.
+ */
+class StoredJson {
+  #content;
+  #layout;
+  #parts;
 
-function jsonMatches(text, value) {
-  try {
-    return JSON.stringify(JSON.parse(text)) === JSON.stringify(value);
-  } catch {
-    return false;
+  constructor(value, text) {
+    this.value = value;
+    this.text = text;
+  }
+
+  get content() { return (this.#content ??= comparable(this.value)); }
+
+  get layout() { return (this.#layout ??= containerLayout(this.text)); }
+
+  /**
+   * An array's items as a list; an object's members as a Map (of a repeated
+   * key the last, the one JSON.parse reads).
+   */
+  get parts() {
+    const part = (key, { valueStart, end }) => new StoredJson(this.value[key], this.text.slice(valueStart, end));
+    this.#parts ??= Array.isArray(this.value)
+      ? this.layout.parts.map((item, index) => part(index, item))
+      : new Map(this.layout.parts.map((member) => [member.key, part(member.key, member)]));
+    return this.#parts;
   }
 }
 
 /**
- * Serialise `value` as the replacement for the JSON file `originalText`.
- * For a top-level array (a file() collection) an element that is unchanged
- * keeps its original text, and so does what stands between elements; a changed
- * or new one is formatted in the file's style. Falls back to plain
- * `JSON.stringify(value, null, 2)` when the original cannot be followed.
+ * The text of `next`, taking the original text of everything in it that did
+ * not change: numbers JavaScript cannot hold, escapes, spacing.
+ * @param {*} next
+ * @param {Array<StoredJson>} stored - the stored values it may have been. Only one
+ *   that is the same value gives its text whole; a container that is the only
+ *   one it can be is edited in place.
+ * @param {Object} style - detectJsonStyle's
+ * @param {string} prefix - the indentation of the line it goes on
+ */
+function jsonText(next, stored, style, prefix) {
+  const wanted = comparable(next);
+  const same = stored.filter(({ content }) => content === wanted);
+  if (same.length > 0 && same.every(({ text }) => text === same[0].text)) return same[0].text;
+  if (!isContainer(next)) return JSON.stringify(next);
+
+  const alike = stored.filter(({ value }) => isContainer(value) && Array.isArray(value) === Array.isArray(next));
+  if (Object.keys(next).length === 0) return Array.isArray(next) ? '[]' : '{}';
+  if (alike.length === 1 && Object.keys(alike[0].value).length > 0) return editedContainer(next, alike[0], style, prefix);
+  return newContainer(next, alike, style, prefix);
+}
+
+/** A container written afresh, in the file's style. */
+function newContainer(next, alike, style, prefix) {
+  const [opener, closer] = Array.isArray(next) ? '[]' : '{}';
+  const parts = alike.map((stored) => stored.parts);
+  const onOneLine = style.oneLine || (style.inlineArrays && Array.isArray(next) && !next.some(isContainer));
+  const inner = onOneLine ? prefix : prefix + style.indent;
+  const items = Array.isArray(next) ? parts.flat() : null;
+  const texts = items
+    ? next.map((item) => jsonText(item, items, style, inner))
+    : Object.entries(next).map(([key, value]) => {
+      const values = parts.filter((byKey) => byKey.has(key)).map((byKey) => byKey.get(key));
+      return `${JSON.stringify(key)}:${style.space}${jsonText(value, values, style, inner)}`;
+    });
+  if (onOneLine) return `${opener}${texts.join(`,${style.space}`)}${closer}`;
+  return `${opener}${style.newline}${texts.map((text) => inner + text).join(`,${style.newline}`)}${style.newline}${prefix}${closer}`;
+}
+
+/** The text of a stored, non-empty container with only what changed in it changed. */
+function editedContainer(next, stored, style, prefix) {
+  const { text } = stored;
+  const { close, parts } = stored.layout;
+  const lead = text.slice(1, parts[0].start);
+  const indentAt = (part) => text.slice(0, part.start).match(/\n([ \t]*)$/)?.[1] ?? prefix;
+  const gapAfter = (index) => text.slice(parts[index].end, parts[index + 1].start);
+  const separator = parts.length > 1 ? gapAfter(0) : `,${lead === '' ? style.space : lead}`;
+
+  const pieces = Array.isArray(next)
+    ? editedItems(next, stored.parts, parts, style, indentAt)
+    : editedMembers(next, stored.parts, text, parts, style, indentAt);
+  // What followed a part still does, unless something new or moved comes next.
+  const joined = pieces.map(({ index, text: piece }, position) => {
+    if (position + 1 === pieces.length) return piece;
+    return piece + (index >= 0 && pieces[position + 1].index > index ? gapAfter(index) : separator);
+  });
+  return `${text[0]}${lead}${joined.join('')}${text.slice(parts[parts.length - 1].end, close + 1)}`;
+}
+
+/** An object's members: those kept in their place, then new ones. */
+function editedMembers(next, values, text, parts, style, indentAt) {
+  const lastWithKey = new Map(parts.map((part, index) => [part.key, index]));
+  const pieces = [];
+  parts.forEach((part, index) => {
+    if (!hasOwn(next, part.key)) return;
+    // Of a repeated key only the last counts; the others are left alone.
+    const edited = lastWithKey.get(part.key) === index
+      ? jsonText(next[part.key], [values.get(part.key)], style, indentAt(part))
+      : text.slice(part.valueStart, part.end);
+    pieces.push({ index, text: text.slice(part.start, part.valueStart) + edited });
+  });
+  for (const key of Object.keys(next)) {
+    if (lastWithKey.has(key)) continue;
+    pieces.push({ index: -1, text: `${JSON.stringify(key)}${parts[0].colon}${jsonText(next[key], [], style, indentAt(parts[0]))}` });
+  }
+  return pieces;
+}
+
+/**
+ * An array's items. One that equals a stored item is that item, the one at its
+ * place first, wherever it went; of the rest, one with nothing before it taken out is the item at its
+ * place, and any other may have been any item that is left.
+ */
+function editedItems(next, stored, parts, style, indentAt) {
+  const contents = next.map((item) => comparable(item));
+  const unused = new Set(stored.keys());
+  const places = contents.map((content, position) => (stored[position]?.content === content && unused.delete(position) ? position : -1));
+  const byContent = new Map();
+  for (const index of unused) {
+    const { content } = stored[index];
+    if (byContent.has(content)) byContent.get(content).push(index);
+    else byContent.set(content, [index]);
+  }
+  contents.forEach((content, position) => {
+    if (places[position] >= 0) return;
+    places[position] = byContent.get(content)?.shift() ?? -1;
+    unused.delete(places[position]);
+  });
+  const left = [...unused].map((index) => stored[index]);
+  return next.map((item, position) => {
+    const index = places[position];
+    if (index >= 0) return { index, text: stored[index].text };
+    if (next.length >= parts.length && unused.has(position)) {
+      return { index: position, text: jsonText(item, [stored[position]], style, indentAt(parts[position])) };
+    }
+    return { index: -1, text: jsonText(item, left, style, indentAt(parts[0])) };
+  });
+}
+
+/**
+ * Serialise `value` as the replacement for the JSON file `originalText`, whose
+ * text is edited rather than written out again: everything that did not change
+ * keeps its bytes, at every depth, and what is new follows the file's style.
+ * (Written out again, a number JavaScript cannot hold is rounded, an escape is
+ * spelled another way, and number-like keys come first, in number order.)
+ * Falls back to plain `JSON.stringify(value, null, 2)` when the original
+ * cannot be followed or the edited text would not hold exactly the data.
  */
 export function serializeJson(value, originalText = null) {
   const plain = `${JSON.stringify(value, null, 2)}\n`;
@@ -206,131 +316,12 @@ export function serializeJson(value, originalText = null) {
   } catch {
     return plain;
   }
-  const style = detectJsonStyle(originalText);
-  const trailingNewline = /\n$/.test(originalText) ? '\n' : '';
-  const formatted = (item, prefix) => withNewlinesOf(originalText, formatJson(item, style, prefix));
-  const whole = () => withNewlinesOf(originalText, `${formatJson(value, style)}${trailingNewline}`);
-
-  let candidate;
-  if (Array.isArray(value) && Array.isArray(original)) {
-    const layout = topLevelElementSpans(originalText);
-    if (!layout || layout.spans.length === 0 || layout.spans.length !== original.length) {
-      candidate = whole();
-    } else {
-      const { open, close, spans } = layout;
-      const lead = originalText.slice(open + 1, spans[0][0]);
-      const separator = spans.length > 1 ? originalText.slice(spans[0][1], spans[1][0]) : `,${lead}`;
-      const trail = originalText.slice(spans[spans.length - 1][1], close);
-      const itemPrefix = lead.includes('\n') ? lead.slice(lead.lastIndexOf('\n') + 1) : '';
-      // Unchanged elements are found by content, so a delete or a reorder keeps
-      // every other element's text.
-      const unused = new Map();
-      original.forEach((item, index) => {
-        const key = JSON.stringify(item);
-        if (!unused.has(key)) unused.set(key, []);
-        unused.get(key).push(index);
-      });
-      // Each element's place in the original: an unchanged one's own, a changed
-      // one's where it stands (nothing before it was taken out).
-      const places = value.map((item, index) => {
-        const kept = unused.get(JSON.stringify(item))?.shift();
-        if (kept !== undefined) return { index: kept, text: originalText.slice(spans[kept][0], spans[kept][1]) };
-        return { index: value.length >= spans.length ? index : -1, text: formatted(item, itemPrefix) };
-      });
-      // Two that stood next to each other keep what stood between them.
-      const pieces = places.map(({ index, text }, position) => {
-        if (position + 1 === places.length) return text;
-        const adjacent = index >= 0 && index + 1 < spans.length && places[position + 1].index === index + 1;
-        return text + (adjacent ? originalText.slice(spans[index][1], spans[index + 1][0]) : separator);
-      });
-      candidate = pieces.length === 0
-        ? `${originalText.slice(0, open)}[]${originalText.slice(close + 1)}`
-        : `${originalText.slice(0, open + 1)}${lead}${pieces.join('')}${trail}${originalText.slice(close)}`;
-    }
-  } else {
-    candidate = whole();
-  }
-  return jsonMatches(candidate, value) ? candidate : plain;
-}
-
-/** The members of a JSON object's text: each one's key and where its value starts. */
-function objectMembers(text) {
-  const layout = topLevelElementSpans(text, '{');
-  if (!layout) return null;
-  const members = layout.spans.map(([start, end]) => {
-    const keyText = text.slice(start, end).match(/^"(?:[^"\\]|\\.)*"/)[0];
-    const colon = text.slice(start + keyText.length, end).match(/^\s*:\s*/)[0];
-    return { key: JSON.parse(keyText), start, end, colon, valueStart: start + keyText.length + colon.length };
-  });
-  return { ...layout, members };
-}
-
-/**
- * `edited` if it holds exactly `expected`, else `expected` written plainly
- * (which cannot keep the place of number-like keys: JavaScript orders them).
- */
-function faithfulObjectText(edited, expected) {
-  return jsonMatches(edited, expected) ? edited : `${JSON.stringify(expected, null, 2)}\n`;
-}
-
-/**
- * The text of a JSON object file with one key set, every other byte kept. The
- * text is edited rather than the object written out again: JavaScript puts
- * number-like keys first, in number order, so `{"10": …, "2": …}` would come
- * back reordered. An existing key keeps its place, a new one goes last. A
- * repeated key is set at its last place, the one JSON.parse reads.
- * @param {string} originalText - a JSON object
- * @param {string} key
- * @param {*} value
- */
-export function setJsonMember(originalText, key, value) {
-  const expected = JSON.parse(originalText);
-  if (hasOwn(expected, key) && JSON.stringify(expected[key]) === JSON.stringify(value)) return originalText;
-  setOwn(expected, key, value);
-
-  const { open, close, members } = objectMembers(originalText);
-  const style = detectJsonStyle(originalText);
-  const newline = withNewlinesOf(originalText, '\n');
-  const valueText = (prefix) => withNewlinesOf(originalText, formatJson(value, style, prefix));
-  const indentBefore = (position) => originalText.slice(0, position).match(/\n([ \t]*)$/)?.[1];
-  const existing = members.findLast((member) => member.key === key);
-  let edited;
-  if (existing) {
-    const prefix = indentBefore(existing.start) ?? '';
-    edited = originalText.slice(0, existing.valueStart) + valueText(prefix) + originalText.slice(existing.end);
-  } else if (members.length === 0) {
-    edited = `${originalText.slice(0, open + 1)}${newline}${style.indent}${JSON.stringify(key)}: ${valueText(style.indent)}${newline}${originalText.slice(close)}`;
-  } else {
-    const [first, second] = members;
-    const last = members[members.length - 1];
-    const separator = second ? originalText.slice(first.end, second.start) : `,${originalText.slice(open + 1, first.start)}`;
-    const member = `${JSON.stringify(key)}${first.colon}${valueText(indentBefore(first.start) ?? '')}`;
-    edited = originalText.slice(0, last.end) + separator + member + originalText.slice(last.end);
-  }
-  return faithfulObjectText(edited, expected);
-}
-
-/**
- * The text of a JSON object file with one key taken out (every occurrence, if
- * it is repeated), every other byte kept. See setJsonMember.
- * @param {string} originalText - a JSON object
- * @param {string} key
- */
-export function removeJsonMember(originalText, key) {
-  const expected = JSON.parse(originalText);
-  delete expected[key];
-  let edited = originalText;
-  for (;;) {
-    const { open, close, members } = objectMembers(edited);
-    const index = members.findIndex((member) => member.key === key);
-    if (index < 0) break;
-    let [from, to] = [members[index].start, members[index].end];
-    if (members.length === 1) [from, to] = [open + 1, close];
-    else if (index < members.length - 1) to = members[index + 1].start;
-    else from = members[index - 1].end;
-    edited = edited.slice(0, from) + edited.slice(to);
-  }
-  return faithfulObjectText(edited, expected);
+  const wanted = JSON.parse(plain);
+  const text = originalText.trim();
+  const start = originalText.indexOf(text);
+  const edited = jsonText(wanted, [new StoredJson(original, text)], detectJsonStyle(originalText), '');
+  const candidate = originalText.slice(0, start) + edited + originalText.slice(start + text.length);
+  return comparable(JSON.parse(candidate)) === comparable(wanted) ? candidate : plain;
 }
 
 // ---------------------------------------------------------------------------
