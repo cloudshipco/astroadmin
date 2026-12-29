@@ -125,8 +125,8 @@ if (spawnSync(process.execPath, [os.tmpdir() + '/child.js']).status !== 1) proce
     assert.match(result.output, /^NOT RUN none /m);
     assert.match(result.output, /^ok {3}some .*1 check\(s\) not run/m);
     assert.match(result.output, /2 of 3 files passed, 0 failed, 1 not run, in/);
-    assert.match(result.output, /^Not run: none\nSome checks not run: some \(1\)$/m);
-    assert.match(run(files, { env: { GITHUB_ACTIONS: 'true' } }).output, /^::warning::Not run: none$/m);
+    assert.match(result.output, /^Not run: none \(needs a tool: not installed\)\nSome checks not run: some \(needs a tool: not installed\)$/m);
+    assert.match(run(files, { env: { GITHUB_ACTIONS: 'true' } }).output, /^::warning::Not run: none \(needs a tool: not installed\)$/m);
   });
 
   check('a failing, a killed and a missing file each fail the run and are named, with their output', () => {

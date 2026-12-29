@@ -156,12 +156,13 @@ export function libraryImagesPlugin(getResolved) {
       const copy = path.join(fileURLToPath(config.outDir), outputPath);
 
       return `import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 const copy = ${JSON.stringify(copy)};
 const image = Object.defineProperty(${JSON.stringify(image)}, 'fsPath', { value: copy });
 let copied = false;
 export default function libraryImage() {
-  if (copied) return image;
+  // Astro deletes the copy after a build, and a process may build again.
+  if (copied && existsSync(copy)) return image;
   const bytes = readFileSync(${JSON.stringify(file)});
   const hash = createHash('sha256').update(${JSON.stringify(`${sitePath}\0`)}).update(bytes).digest('hex').slice(0, 16);
   if (hash !== ${JSON.stringify(hash)}) {

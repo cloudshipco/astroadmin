@@ -45,7 +45,7 @@ import { appendFileSync } from 'node:fs';
 export function createChecker({ stopAtFailure = false } = {}) {
   let passed = 0;
   let failed = 0;
-  let skipped = 0;
+  const skips = [];
   let pending = 0;
   let finished = false;
   // Kept from now: a test may later replace console's methods to read what
@@ -57,7 +57,7 @@ export function createChecker({ stopAtFailure = false } = {}) {
 
   process.on('exit', (code) => {
     // The pid tells the file from a child of its own that inherited the path.
-    if (recordFile) appendFileSync(recordFile, `${JSON.stringify({ pid: process.pid, passed, failed, skipped, finished })}\n`);
+    if (recordFile) appendFileSync(recordFile, `${JSON.stringify({ pid: process.pid, passed, failed, skips, finished })}\n`);
     if (finished) return;
     logError(`❌ The file ended without finish(): ${passed} passed, ${failed} failed so far.`);
     if (code === 0) process.exitCode = 1;
@@ -96,16 +96,16 @@ export function createChecker({ stopAtFailure = false } = {}) {
   }
 
   function skip(name, reason) {
-    skipped++;
+    skips.push(`${name}: ${reason}`);
     log(`⚠️  NOT RUN: ${name} (${reason})`);
   }
 
   function finish() {
     finished = true;
     if (pending > 0) fail(`${pending} check(s) were not awaited`, 'finish() ran while they were still running');
-    else if (passed + failed + skipped === 0) fail('no check ran', 'finish() ran and nothing had been checked');
-    log(`\n${passed} passed, ${failed} failed${skipped > 0 ? `, ${skipped} not run` : ''}.`);
-    return { passed, failed, skipped };
+    else if (passed + failed + skips.length === 0) fail('no check ran', 'finish() ran and nothing had been checked');
+    log(`\n${passed} passed, ${failed} failed${skips.length > 0 ? `, ${skips.length} not run` : ''}.`);
+    return { passed, failed, skipped: skips.length };
   }
 
   return { check, skip, finish };

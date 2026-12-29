@@ -368,8 +368,10 @@ updating from a version that did not do this) encodes every image again.
 stay on a site with an adapter, where pages rendered on demand may read them,
 and with Astro's `experimental.incrementalBuild`.
 
-With the integration, a photo that is replaced while a build is running stops
-that build with an error naming it. Build again.
+With the integration, a photo that is replaced after a build has read it but
+before the first page using it is rendered stops that build with an error
+naming it. Build again. One replaced later in the build is published as it was,
+on every page, until the next build.
 
 ## Pages rendered on demand
 

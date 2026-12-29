@@ -180,9 +180,13 @@ try {
     assert.equal(fs.existsSync(path.join(lazy, 'dist')), false);
     const { fsPath } = ready();
     assert.ok(fs.readFileSync(fsPath).equals(photoBytes));
+    const { mtimeNs } = fs.statSync(fsPath, { bigint: true });
+    ready();
+    assert.equal(fs.statSync(fsPath, { bigint: true }).mtimeNs, mtimeNs, 'a second render does not copy it again');
+    // Astro deletes the copy at the end of a build; the next build in the same
+    // process gets this same module, and needs it again for a changed crop.
     fs.rmSync(fsPath);
-    assert.equal(ready().fsPath, fsPath);
-    assert.equal(fs.existsSync(fsPath), false, 'a second render does not copy it again');
+    assert.ok(fs.readFileSync(ready().fsPath).equals(photoBytes), 'the next build has its copy');
   });
 
   await check('a photo replaced after it was hashed and measured is refused, and no copy is made', async () => {

@@ -79,7 +79,7 @@ export function checkerProblems(sources) {
 
 /**
  * What the checkers of process `pid` wrote to its record file.
- * @returns {{problem: string|null, passed: number, skipped: number}} the
+ * @returns {{problem: string|null, passed: number, skips: string[]}} the
  *   problem is why the file did not pass although it exited 0
  */
 function readRecord(recordFile, pid) {
@@ -90,7 +90,7 @@ function readRecord(recordFile, pid) {
   if (records.length === 0) problem = 'exit code 0, but it counted no checks with createChecker()';
   else if (total('failed') > 0) problem = `exit code 0, but ${total('failed')} failed`;
   else if (records.some((record) => !record.finished)) problem = 'exit code 0, but it ended without finish()';
-  return { problem, passed: total('passed'), skipped: total('skipped') };
+  return { problem, passed: total('passed'), skips: records.flatMap((record) => record.skips) };
 }
 
 function lastLines(file, count) {
@@ -135,14 +135,14 @@ export async function runFiles({ directory, names, serial = [], jobs, timeoutMs 
       const fileStarted = Date.now();
       let timedOut = false;
       let timer = null;
-      const settle = (reason, { passed = 0, skipped = 0 } = {}) => {
+      const settle = (reason, { passed = 0, skips = [] } = {}) => {
         if (results.has(name)) return;
         clearTimeout(timer);
         running.delete(name);
         const seconds = ((Date.now() - fileStarted) / 1000).toFixed(1);
-        results.set(name, { reason, logFile, passed, skipped });
+        results.set(name, { reason, logFile, passed, skips });
         const label = reason !== null ? 'FAIL' : passed > 0 ? 'ok  ' : 'NOT RUN';
-        const detail = reason ?? (skipped > 0 ? `${skipped} check(s) not run` : null);
+        const detail = reason ?? (skips.length > 0 ? `${skips.length} check(s) not run` : null);
         console.log(`${label} ${name} (${seconds}s)${detail === null ? '' : `: ${detail}`}`);
         if (reason === null) fs.rmSync(temporary, { recursive: true, force: true });
         resolve();
@@ -196,7 +196,7 @@ export async function runFiles({ directory, names, serial = [], jobs, timeoutMs 
   const succeeded = names.filter((name) => results.get(name)?.reason === null);
   const passed = succeeded.filter((name) => results.get(name).passed > 0);
   const notRun = succeeded.filter((name) => results.get(name).passed === 0);
-  const partly = passed.filter((name) => results.get(name).skipped > 0);
+  const partly = passed.filter((name) => results.get(name).skips.length > 0);
   const failed = names.filter((name) => results.get(name)?.reason !== null);
   for (const name of failed) {
     const result = results.get(name);
@@ -205,12 +205,13 @@ export async function runFiles({ directory, names, serial = [], jobs, timeoutMs 
   }
   const seconds = ((Date.now() - started) / 1000).toFixed(0);
   console.log(`\n${passed.length} of ${names.length} files passed, ${failed.length} failed${notRun.length > 0 ? `, ${notRun.length} not run` : ''}, in ${seconds}s (${jobs} at a time).`);
-  const skips = [
-    notRun.length > 0 ? `Not run: ${notRun.join(', ')}` : null,
-    partly.length > 0 ? `Some checks not run: ${partly.map((name) => `${name} (${results.get(name).skipped})`).join(', ')}` : null,
+  const withSkips = (name) => `${name} (${results.get(name).skips.join('; ')})`;
+  const skipLines = [
+    notRun.length > 0 ? `Not run: ${notRun.map(withSkips).join(', ')}` : null,
+    partly.length > 0 ? `Some checks not run: ${partly.map(withSkips).join(', ')}` : null,
   ].filter((line) => line !== null);
   // On GitHub a ::warning:: line is also shown on the run's own page.
-  for (const line of skips) console.log(`${process.env.GITHUB_ACTIONS === 'true' ? '::warning::' : ''}${line}`);
+  for (const line of skipLines) console.log(`${process.env.GITHUB_ACTIONS === 'true' ? '::warning::' : ''}${line}`);
   if (failed.length > 0) console.log(`Failed: ${failed.join(', ')}\nFull output and temporary files: ${runDirectory}`);
   else fs.rmSync(runDirectory, { recursive: true, force: true });
   return { passed, failed, notRun };
