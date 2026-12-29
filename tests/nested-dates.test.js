@@ -76,6 +76,7 @@ export const collections = {
       prepared: z.preprocess((value) => (typeof value === 'string' ? new Date(value) : value), z.date()).optional(),
       dateOrText: z.union([z.date(), z.string()]).optional(),
       textOnly: z.preprocess((value) => (typeof value === 'string' ? new Date(value) : null), z.date().nullable()).optional(),
+      trimmed: z.preprocess((value) => new Date(value.trim()), z.date()).optional(),
       blankable: z.preprocess((value) => (value === '' ? undefined : value), z.date().optional()).optional(),
       wrapped: z.preprocess((value) => (typeof value?.on === 'string' ? { on: new Date(value.on) } : null), z.object({ on: z.date() }).nullable()).optional(),
       checked: z.date().refine(async (value) => value.getUTCFullYear() === 2026, 'Must be in 2026').optional(),
@@ -329,6 +330,15 @@ await check('a preprocessor that refuses date text still gets a date: new, and c
   assert.deepEqual(fresh.validation, valid);
   const changed = await save("---\ntitle: T\nblankable: '2026-05-01'\n---\n", (data) => ({ ...data, blankable: '2026-05-02' }));
   assert.match(changed.text, /^blankable: 2026-05-02$/m);
+  assert.deepEqual(changed.validation, valid);
+});
+
+await check('a preprocessor that throws on a Date keeps text: new, and changed', async () => {
+  const fresh = await save(null, () => ({ title: 'T', trimmed: '2026-05-02' }));
+  assert.match(fresh.text, /^trimmed: '2026-05-02'$/m);
+  assert.deepEqual(fresh.validation, valid);
+  const changed = await save("---\ntitle: T\ntrimmed: '2026-05-01'\n---\n", (data) => ({ ...data, trimmed: '2026-05-02' }));
+  assert.match(changed.text, /^trimmed: '2026-05-02'$/m);
   assert.deepEqual(changed.validation, valid);
 });
 

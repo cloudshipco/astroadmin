@@ -824,7 +824,8 @@ queue, so the old body is never written back.
   - `single-entry`, `single-entry-translations` (#106): `server/utils/singletons.js` alone decides
     which collections hold one entry (a required literal `id`, or a literal `slug` in a `.strict()`
     object with no `id`, or config `singletons`); a second entry and a delete are a 409. Check and write
-    are one step (`saveUnlessRefused`/`deleteUnlessRefused`), never inside a checkout hold. A `file()`
+    are one step: the rule is a `guard` passed to `writeContent`/`deleteContent`, run inside the write's
+    checkout hold; it must not write or wait for a write. A `file()`
     collection has no translations (`translatable: false`): the server refuses another language, and
     the dashboard asks `localeOf(collection)`, never `currentLocale`, for an entry.
   - `card-blocks` (#100): blocks inside a card work in the item modal. `setupRowDrag` is the only drag

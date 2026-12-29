@@ -157,25 +157,24 @@ async function readingOf(zodSchema, form, text, date) {
   const { data } = result;
   if (data === null || data === undefined) return 1;
   if (data === text || (data instanceof Date && data.getTime() === date.getTime())) return 3;
-  const ofAnything = await askSchema(zodSchema, {});
-  return ofAnything.success && JSON.stringify(ofAnything.data) === JSON.stringify(data) ? 1 : 2;
+  const ofAnything = await askSchema(zodSchema, {}).catch(() => null); // site code can throw on it
+  return ofAnything?.success && JSON.stringify(ofAnything.data) === JSON.stringify(data) ? 1 : 2;
 }
 
 /**
  * Whether the site reads a date better unquoted (> 0) or as text (< 0), or
  * reads both alike (0). The site's own zod answers; its JSON Schema only where
  * there is none to ask, or it does not answer (an async refinement rejects, or
- * takes too long).
+ * takes too long). Where it throws on one form, as a preprocessor's
+ * value.trim() does on a Date, and reads the other as the date, that settles it.
  */
 async function gainOfDate(node, text, date) {
   const zodSchema = node?.[DATE_ZOD];
   if (zodSchema) {
-    try {
-      const [asDate, asText] = await Promise.all([new Date(date), text].map((form) => readingOf(zodSchema, form, text, date)));
-      return asDate - asText;
-    } catch {
-      // answered by the JSON Schema
-    }
+    const readings = await Promise.allSettled([new Date(date), text].map((form) => readingOf(zodSchema, form, text, date)));
+    const [asDate, asText] = readings.map(({ value }) => value);
+    if (asDate !== undefined && asText !== undefined) return asDate - asText;
+    if (asDate === 3 || asText === 3) return asDate === 3 ? 1 : -1;
   }
   return refusesDateText(node) ? 1 : 0;
 }
