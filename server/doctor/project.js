@@ -34,6 +34,9 @@ const SHARP_TIMEOUT_MS = 20_000;
  * @property {'yes'|'no'|'unknown'} integrationCalled - whether what it imported
  *   is called in the EXPORTED config's integrations ('unknown' when that list
  *   cannot be read statically)
+ * @property {boolean} addsPreviewHost - the exported config certainly calls the
+ *   integration, and not with `enabled: false`, so in the preview AstroAdmin
+ *   runs it adds the preview's host to allowedHosts itself
  * @property {'set'|'missing'|'unknown'} allowedHosts - vite.server.allowedHosts
  * @property {'disabled'|'enabled'|'unknown'} hmr - vite.server.hmr
  * @property {string|null} outDir
@@ -168,9 +171,10 @@ function findConfigObject(ast, resolve) {
  * Is a call of one of `localNames` among the integrations a list holds?
  * Follows const identifiers and spreads of known arrays (Astro also flattens
  * nested arrays, so an element that is itself such an array counts).
+ * @param {object[]} calls - filled with the call found, if any
  * @returns {'yes'|'no'|'unknown'}
  */
-function listCalls(listNode, localNames, resolve, depth = 0) {
+function listCalls(listNode, localNames, resolve, calls, depth = 0) {
   const list = resolve(listNode);
   if (depth > 20 || list?.type !== 'ArrayExpression') return 'unknown';
   let outcome = 'no';
@@ -178,13 +182,14 @@ function listCalls(listNode, localNames, resolve, depth = 0) {
     if (!element) continue;
     let found;
     if (element.type === 'SpreadElement') {
-      found = listCalls(element.argument, localNames, resolve, depth + 1);
+      found = listCalls(element.argument, localNames, resolve, calls, depth + 1);
     } else {
       const value = resolve(element);
       if (value?.type === 'CallExpression') {
         found = value.callee.type === 'Identifier' && localNames.has(value.callee.name) ? 'yes' : 'no';
+        if (found === 'yes') calls.push(value);
       } else if (value?.type === 'ArrayExpression') {
-        found = listCalls(value, localNames, resolve, depth + 1);
+        found = listCalls(value, localNames, resolve, calls, depth + 1);
       } else if (value?.type === 'ObjectExpression') {
         found = 'no';
       } else {
@@ -203,7 +208,7 @@ function listCalls(listNode, localNames, resolve, depth = 0) {
  * @returns {Promise<AstroConfigFacts>}
  */
 export async function readAstroConfigFacts(projectRoot) {
-  const facts = { file: null, parseError: null, integrationImported: false, integrationCalled: 'no', allowedHosts: 'unknown', hmr: 'unknown', outDir: null, cssTarget: 'unknown', publicDir: { state: 'unknown', value: null }, imageService: { state: 'unknown', value: null } };
+  const facts = { file: null, parseError: null, integrationImported: false, integrationCalled: 'no', addsPreviewHost: false, allowedHosts: 'unknown', hmr: 'unknown', outDir: null, cssTarget: 'unknown', publicDir: { state: 'unknown', value: null }, imageService: { state: 'unknown', value: null } };
   let source = null;
   for (const name of ASTRO_CONFIG_NAMES) {
     try {
@@ -238,7 +243,16 @@ export async function readAstroConfigFacts(projectRoot) {
   const integrations = configObject ? getProperty(configObject, 'integrations', resolve) : UNKNOWN;
   if (integrations === undefined) facts.integrationCalled = 'no';
   else if (integrations === UNKNOWN) facts.integrationCalled = 'unknown';
-  else facts.integrationCalled = listCalls(integrations, localNames, resolve);
+  else {
+    const calls = [];
+    facts.integrationCalled = listCalls(integrations, localNames, resolve, calls);
+    if (calls.length > 0) {
+      const options = calls[0].arguments[0];
+      const enabled = options === undefined ? undefined : getProperty(options, 'enabled', resolve);
+      const enabledValue = enabled === undefined || enabled === UNKNOWN ? enabled : resolve(enabled);
+      facts.addsPreviewHost = enabledValue === undefined || (enabledValue?.type === 'BooleanLiteral' && enabledValue.value === true);
+    }
+  }
 
   if (configObject) {
     const server = getProperty(getProperty(configObject, 'vite', resolve), 'server', resolve);
