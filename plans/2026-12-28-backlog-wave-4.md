@@ -44,6 +44,16 @@ Beyond single bugs it changed four decisions:
 - A `file()` collection has no translations; an entry whose root the form
   cannot hold is read-only; a row cannot be dragged into another list.
 
+## Third check (2026-12-29, the same reviewers, the fixes only)
+
+17 findings: 15 fixed. One was serious and new in the second round's fixes: a
+branch switched on the server during a publish could be pushed to `main`.
+Left: numbers above 2^53 in two rows edited and swapped in one save (as in
+1.12.3), and videos of more than 65,536 pieces (a "not checked" warning).
+
+The first publish after upgrading knows nothing of the remote by its URL yet,
+so a commit force-pushed away just before it can come back that once.
+
 ## Defaults the owner may reverse
 
 - #105: an upload is refused only on evidence of a location that cannot be

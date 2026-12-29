@@ -831,7 +831,9 @@ queue, so the old body is never written back.
   - `card-blocks` (#100): blocks inside a card work in the item modal. `setupRowDrag` is the only drag
     for form lists, and a row never leaves its list. An entry whose root its form cannot hold
     (`formHoldsEntry`) gets no form and no saver. `unrendered-keys`,
-    `field-paths`, `stored-keys-browser` (slow): rules (7) and (8) above.
+    `field-paths`, `stored-keys-browser` (slow): rules (7) and (8) above; also
+    file() entries without languages, read-only roots, real mouse drags (a cancelled or returned one
+    saves nothing), and an unsent edit when the language is switched.
   - `plain-warnings` (#60): `issue-sentences.js` rewords an issue only when its message equals
     zod's own default for it; a site's own message is shown as written. `new-entry-browser`: new
     entries, enums, cards and warnings in the real dashboard, by the saved file.
@@ -1164,7 +1166,11 @@ it reads); every status passes `--ignore-submodules=all` (a repo's
 `submodule.<name>.ignore=none` outranks the config default). Worktrees (the check's, the
 rebase's) are added `--no-checkout` and checked out by `reset --hard` run IN the worktree,
 since an `includeIf` on the git directory can configure a linked worktree differently.
-Commit and publish refuse, before any other git work, an index holding a gitlink (409). `GIT_PROXY_COMMAND` is empty by
+Commit and publish refuse, before any other git work, an index holding a gitlink (409).
+The branch, HEAD and upstream are read ONCE (`readPosition`, `commitInCheckout`), the fetch comes
+before the photo check and the commit, and `assertStillAt` stops the publish before the commit (409),
+before the checkout moves and before the push (500): someone can switch the branch on the server
+at any moment, and re-reading it later pushed another branch's draft to `main`. `GIT_PROXY_COMMAND` is empty by
 default and `GIT_TERMINAL_PROMPT=0`. ssh credentials come from the admin user's own ssh
 (its `~/.ssh/config` and agent) or the operator's `GIT_SSH_COMMAND`; HTTPS credentials from
 `GIT_ASKPASS` or the remote URL (no credential helper, osxkeychain included). A site whose files go through a filter (LFS or any clean/smudge driver an
@@ -1190,7 +1196,8 @@ Two layers, deliberately unequal:
    saves are unstaged, #57). The rebase runs in a throwaway detached worktree
    (`--no-autostash --no-update-refs`, `--onto <fetched> <base>`, where the base is the
    newest upstream value the local branch contains among the remote-tracking ref and our
-   own record `refs/astroadmin/upstream/<hash>`, updated after each fetch and push; the
+   own record `refs/astroadmin/upstream/<hash>`, kept per URL (the tracking ref goes by the
+   remote's name, so it counts only while the record under that name agrees with the URL's), updated after each fetch and push; the
    merge-base only when nothing is known. So a commit force-pushed away upstream is not
    replayed, whatever the remote layout or reflog. The record moves only when the branch is
    on what was fetched (it already contains it, after `reset --keep`, or after a push),
