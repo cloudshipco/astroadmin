@@ -24,6 +24,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -42,18 +43,7 @@ const { buildCollectionBlockMap } = await import('../server/utils/collections.js
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-references-'));
 
-let passed = 0;
-const failures = [];
-function check(name, fn) {
-  try {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failures.push(name);
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 function render(schema, data) {
   const form = document.createElement('form');
@@ -106,16 +96,13 @@ export const collections = { team, categories, boxes, authors, posts };
   console.log('\n🧪 Collection references\n' + '='.repeat(40));
 
   let schemas = null;
-  try {
+  await check('a content config using reference() parses', async () => {
     schemas = await parseAstroSchemas(tmpRoot);
-    passed++;
-    console.log('✅ a content config using reference() parses');
-  } catch (error) {
-    failures.push('parseAstroSchemas');
-    console.log(`❌ a content config using reference() parses\n   threw: ${error.message}`);
-  }
+    assert.ok(schemas?.posts?.schema?.properties, 'the parser returned the posts schema');
+  });
 
-  if (schemas) {
+  // Without a schema there is nothing to check; the failure above is reported.
+  if (schemas?.posts?.schema?.properties) {
     const properties = schemas.posts.schema.properties;
 
     check('reference(coll) is a string id carrying its collection', () => {
@@ -283,10 +270,8 @@ export const collections = { team, categories, boxes, authors, posts };
     const plain = await validateAgainstSchema(schemas.posts, { title: 'x', author: 'ada' });
     check('control: a plain string id is valid', () => assert.equal(plain.status, 'valid', JSON.stringify(plain.issues)));
   }
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed${failures.length ? `, ${failures.length} failed` : ''}.\n`);
-  if (failures.length) process.exitCode = 1;
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+
+finish();

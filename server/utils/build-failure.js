@@ -25,9 +25,9 @@
  *
  * Synchronous fs only, like the publish check that imports it (see CLAUDE.md:
  * Bun can lose an fs/promises completion while child processes come and go).
- * One exception it cannot avoid: the commit's schemas are parsed by
- * schema-parser.js, which uses fs/promises; that load is capped
- * (SCHEMA_LOAD_TIMEOUT_MS), and on a timeout nothing is validated.
+ * The commit's schemas are parsed by schema-parser.js (synchronous fs too);
+ * that load runs the site's config, so it is capped (SCHEMA_LOAD_TIMEOUT_MS),
+ * and on a timeout nothing is validated.
  */
 
 import fs from 'fs';

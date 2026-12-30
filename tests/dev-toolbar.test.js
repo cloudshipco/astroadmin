@@ -1,5 +1,6 @@
 /**
- * Astro's dev toolbar is hidden in the preview AstroAdmin runs, and only there.
+ * What the integration changes in the preview AstroAdmin runs, and only there:
+ * Astro's dev toolbar is hidden, and Vite accepts the preview's public host.
  *
  * `npm pack` this checkout, install the tarball into a throwaway Astro 7.3.8
  * site that uses the integration, and start the site's `astro dev` the ways
@@ -13,11 +14,17 @@
  * - ASTROADMIN_PROJECT_ROOT naming a different directory: toolbar;
  * - `astroadmin({ devToolbar: true })` in the preview: toolbar.
  *
+ * The preview host (#27): Vite answers 403 to a Host it does not list, which
+ * is what an editor behind a proxy met. In the preview, the host of
+ * PREVIEW_URL (or of `preview.url` in astroadmin.config.js, which the admin
+ * prefers) is served and no other is, the site's own allowedHosts still are,
+ * and `allowedHosts: true` stays true; a plain `astro dev` refuses it.
+ *
  * Every page must also carry the integration's preview script, so a run in
  * which the integration never loaded cannot pass as "no toolbar".
  *
  * Needs the network the first time (the site's install), then bun's cache.
- * Uses ports 4741-4745 (astro) and 3741 (admin).
+ * Uses ports 4741-4749 (astro) and 3741 (admin).
  *
  *   bun tests/dev-toolbar.test.js
  */
@@ -26,7 +33,9 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import http from 'http';
 import { spawn, spawnSync } from 'child_process';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-dev-toolbar-')));
@@ -38,17 +47,7 @@ const TOOLBAR_MARKER = 'dev-toolbar/entrypoint.js';
 /** What a dev page carries when the integration's injected script is there. */
 const INTEGRATION_MARKER = 'astro:scripts/page.js';
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed += 1;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' } });
@@ -68,27 +67,42 @@ function cleanEnv(extra = {}) {
   return env;
 }
 
+/** The status `url` answers to a request that names `host`, as a proxy passes it on. */
+function statusForHost(url, host) {
+  return new Promise((resolve, reject) => {
+    http.get(url, { headers: { Host: host } }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on('error', reject);
+  });
+}
+
 /**
  * Start a process, wait until `url` answers with a page, return its HTML, stop it.
  * @param {string[]} command - argv
- * @param {{cwd: string, env: object, url: string}} options
+ * @param {{cwd: string, env: object, url: string, whileRunning?: () => Promise<void>}} options
  */
-async function pageFrom(command, { cwd, env, url }) {
+async function pageFrom(command, { cwd, env, url, whileRunning = async () => {} }) {
   const child = spawn(command[0], command.slice(1), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', (chunk) => { output += chunk; });
   child.stderr.on('data', (chunk) => { output += chunk; });
   try {
     const deadline = Date.now() + 60_000;
-    while (Date.now() < deadline && child.exitCode === null) {
+    let served;
+    while (served === undefined && Date.now() < deadline && child.exitCode === null) {
       try {
         const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
         const html = await response.text();
-        if (response.ok && html.includes('Toolbar fixture')) return html;
+        if (response.ok && html.includes('Toolbar fixture')) served = html;
       } catch {
         // not listening yet
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (served === undefined) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (served !== undefined) {
+      await whileRunning();
+      return served;
     }
     throw new Error(`${url} never served the page:\n${output}`);
   } finally {
@@ -118,13 +132,14 @@ try {
     'package.json',
     JSON.stringify({ name: 'dev-toolbar-fixture', type: 'module', private: true, dependencies: { astro: '7.3.8', astroadmin: `file:${tarball}` } }, null, 2),
   );
-  // AA_TEST_KEEP_TOOLBAR lets one case pass the integration's own option.
+  // AA_TEST_KEEP_TOOLBAR lets one case pass the integration's own option, and
+  // AA_TEST_ALLOWED_HOSTS is the site's own vite.server.allowedHosts, as JSON.
   writeSiteFile(
     'astro.config.mjs',
     [
       "import { defineConfig } from 'astro/config';",
       "import astroadmin from 'astroadmin/integration';",
-      "export default defineConfig({ integrations: [astroadmin(process.env.AA_TEST_KEEP_TOOLBAR === '1' ? { devToolbar: true } : {})] });",
+      "export default defineConfig({ integrations: [astroadmin(process.env.AA_TEST_KEEP_TOOLBAR === '1' ? { devToolbar: true } : {})], vite: { server: process.env.AA_TEST_ALLOWED_HOSTS ? { allowedHosts: JSON.parse(process.env.AA_TEST_ALLOWED_HOSTS) } : {} } });",
       '',
     ].join('\n'),
   );
@@ -180,8 +195,55 @@ try {
     assert.ok(html.includes(TOOLBAR_MARKER), `the toolbar is on the page:\n${html}`);
   });
 
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
+  // --- the preview host --------------------------------------------------
+  const PREVIEW_HOST = 'preview.admin.example.com';
+  /** The status per host, from the site's astro run with `env` on `port`. */
+  async function hostStatuses(port, env, hosts) {
+    const statuses = {};
+    await pageFrom(astroDev(port), {
+      cwd: siteDir,
+      env: cleanEnv({ NODE_ENV: 'development', PREVIEW_URL: `https://${PREVIEW_HOST}`, ...env }),
+      url: `http://127.0.0.1:${port}/`,
+      whileRunning: async () => {
+        for (const host of hosts) statuses[host] = await statusForHost(`http://127.0.0.1:${port}/`, host);
+      },
+    });
+    return statuses;
+  }
+
+  await check('plain astro dev refuses the preview host, PREVIEW_URL or not (control)', async () => {
+    assert.deepStrictEqual(await hostStatuses(4746, {}, [PREVIEW_HOST, 'localhost']), { [PREVIEW_HOST]: 403, localhost: 200 });
+  });
+
+  await check("the preview serves PREVIEW_URL's host and the site's own allowed hosts, and no other", async () => {
+    const env = { ASTROADMIN_PROJECT_ROOT: siteDir, AA_TEST_ALLOWED_HOSTS: '["own.example.com"]' };
+    const hosts = [PREVIEW_HOST, 'own.example.com', 'localhost', 'admin.example.com', `sub.${PREVIEW_HOST}`, 'other.example.com'];
+    assert.deepStrictEqual(await hostStatuses(4747, env, hosts), {
+      [PREVIEW_HOST]: 200,
+      'own.example.com': 200,
+      localhost: 200,
+      'admin.example.com': 403,
+      [`sub.${PREVIEW_HOST}`]: 403,
+      'other.example.com': 403,
+    });
+  });
+
+  await check("preview.url in astroadmin.config.js is the host that is served, as it is the admin's iframe URL", async () => {
+    fs.writeFileSync(path.join(siteDir, 'astroadmin.config.js'), "export default { preview: { url: 'https://configured.example.com' } };\n");
+    try {
+      assert.deepStrictEqual(
+        await hostStatuses(4748, { ASTROADMIN_PROJECT_ROOT: siteDir }, ['configured.example.com', PREVIEW_HOST]),
+        { 'configured.example.com': 200, [PREVIEW_HOST]: 403 },
+      );
+    } finally {
+      fs.rmSync(path.join(siteDir, 'astroadmin.config.js'), { force: true });
+    }
+  });
+
+  await check('a site that allows every host still does', async () => {
+    const env = { ASTROADMIN_PROJECT_ROOT: siteDir, AA_TEST_ALLOWED_HOSTS: 'true' };
+    assert.deepStrictEqual(await hostStatuses(4749, env, [PREVIEW_HOST, 'any.example.org']), { [PREVIEW_HOST]: 200, 'any.example.org': 200 });
+  });
 } finally {
   // --ignore-lock keeps each astro in the foreground as our child; stop any
   // that detached anyway (the site's own lock names it).
@@ -190,3 +252,4 @@ try {
   }
   fs.rmSync(workDir, { recursive: true, force: true });
 }
+finish();

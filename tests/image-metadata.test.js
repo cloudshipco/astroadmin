@@ -37,6 +37,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const selfPath = path.join(import.meta.dir, 'image-metadata.test.js');
@@ -143,17 +144,7 @@ writeMetadata({
   'twin.png': { alt: 'Twin alt', focalPoint: { x: 10, y: 20 } },
 });
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { server, base } = await startServer();
 const login = await fetch(`${base}/api/login`, {
@@ -651,6 +642,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

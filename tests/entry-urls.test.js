@@ -25,6 +25,7 @@ import {
   virtualPageDashboardPath,
   virtualPageFromDashboardPath,
 } from '../ui/entry-urls.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-entry-urls-'));
@@ -51,17 +52,7 @@ export const collections = {
 writeProjectFile('src/content/articles/2024/first-post.md', '---\ntitle: First post\n---\nHello.\n');
 writeProjectFile('src/content/articles/flat.md', '---\ntitle: Flat\n---\nFlat.\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -219,7 +210,7 @@ await check('picker: "New..." passes the whole collection name after the first c
   const opened = [];
   let handler = null;
   const documentStub = { getElementById: (id) => (id === 'pageSelector' ? { addEventListener: (type, fn) => { if (type === 'change') handler = fn; } } : null) };
-  new Function('document', 'loadEntry', 'loadVirtualPage', 'openNewItemModal', 'splitEntryValue', 'entryValue', 'currentCollection', 'currentSlug', handlerSource)(
+  new Function('document', 'loadEntry', 'loadVirtualPage', 'startNewEntry', 'splitEntryValue', 'entryValue', 'currentCollection', 'currentSlug', handlerSource)(
     documentStub, () => {}, () => {}, (collection) => opened.push(collection), splitEntryValue, entryValue, null, null,
   );
   handler({ target: { value: 'new:articles' } });
@@ -237,6 +228,4 @@ await check('splitEntryValue splits at the first slash only', () => {
 
 server.close();
 fs.rmSync(projectRoot, { recursive: true, force: true });
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(process.exitCode || 0);
+finish();

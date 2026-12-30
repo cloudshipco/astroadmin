@@ -14,13 +14,16 @@
  * Glob base/pattern resolution and locale splitting are shared with the
  * importer via glob-files.js. Writes are atomic (temp file + rename) and
  * serialized per target file, so concurrent saves can't tear a file or lose
- * a file()-collection update.
+ * a file()-collection update. A file() collection is JSON: an array of items,
+ * or an object keyed by entry id; either keeps its shape.
  */
 
 import fs from 'fs/promises';
 import path from 'path';
 import { getConfig } from '../config.js';
-import { dateFieldsFromSchema, orderLike, parseFrontmatter, serializeJson, serializeMarkdown } from './content-format.js';
+import { orderLike, parseFrontmatter, serializeJson, serializeMarkdown } from './content-format.js';
+import { setOwn } from './content-dates.js';
+import { fileEntryId, fileLoaderItems, isEntryKey, isKeyedCollection } from './file-loader-items.js';
 import { loadSchemas } from './collections.js';
 import {
   getGlobBaseDirectory,
@@ -34,8 +37,11 @@ import {
   assertContainedPath,
   allowedContentExtensions,
   CONTENT_EXTENSIONS,
+  ContentPathError,
+  UneditableCollectionError,
 } from './glob-files.js';
 import { withCheckoutWrite } from './checkout-lock.js';
+import { createTaskQueue } from './task-queue.js';
 import { saveOrderVerdict, recordWrittenSave } from './save-order.js';
 
 async function getI18n() {
@@ -46,7 +52,7 @@ async function getI18n() {
 
 /**
  * Resolve storage info for a collection from its parsed schema.
- * @returns {Promise<{isFile: boolean, filePath?: string, baseDirectory?: string, patterns?: string[], type?: string}>}
+ * @returns {Promise<{isFile: boolean, filePath?: string, hasParser?: boolean, baseDirectory?: string, patterns?: string[], type?: string}>}
  */
 async function getCollectionLoaderInfo(collection) {
   // The single funnel from a request's collection name to a directory: only a
@@ -58,7 +64,13 @@ async function getCollectionLoaderInfo(collection) {
   const schema = schemas[collection] || {};
 
   if (schema.loaderType === 'file' && schema.loaderFilePath) {
-    return { isFile: true, filePath: resolveProjectPath(schema.loaderFilePath), type: 'data' };
+    return {
+      isFile: true,
+      filePath: resolveProjectPath(schema.loaderFilePath),
+      hasParser: schema.loaderHasParser === true,
+      type: 'data',
+      jsonSchema: schema.schema || null,
+    };
   }
 
   return {
@@ -66,7 +78,8 @@ async function getCollectionLoaderInfo(collection) {
     baseDirectory: getGlobBaseDirectory(collection, schema),
     patterns: getGlobPatterns(schema),
     type: schema.type || 'content',
-    // The parsed JSON schema: which fields are dates, for the serialiser.
+    // The parsed JSON schema: which fields are dates, for the serialiser; for
+    // a file() collection (above), which id or slug an entry can have.
     jsonSchema: schema.schema || null,
   };
 }
@@ -105,22 +118,15 @@ async function findExistingFile(baseDirectory, paths) {
 // Write safety: per-file serialization + atomic replace
 // ---------------------------------------------------------------------------
 
-const fileWriteQueues = new Map();
+const queueFor = createTaskQueue();
 
 /**
- * Serialize tasks targeting the same file so read-modify-write cycles (the
- * file()-collection array) can't interleave and lose an update. Each task is
+ * Serialize tasks targeting the same file so read-modify-write cycles (a
+ * file() collection's file) can't interleave and lose an update. Each task is
  * also a checkout write, so it never runs while publish commits and rebases.
  */
 function withFileWriteQueue(filePath, task) {
-  const previous = fileWriteQueues.get(filePath) || Promise.resolve();
-  const run = previous.catch(() => {}).then(() => withCheckoutWrite(task));
-  fileWriteQueues.set(filePath, run);
-  const cleanup = () => {
-    if (fileWriteQueues.get(filePath) === run) fileWriteQueues.delete(filePath);
-  };
-  run.then(cleanup, cleanup);
-  return run;
+  return queueFor(filePath, () => withCheckoutWrite(task));
 }
 
 /**
@@ -136,46 +142,55 @@ async function atomicWriteFile(filePath, content) {
 }
 
 // ---------------------------------------------------------------------------
-// file()-collection array helpers
+// file()-collection helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Read a file() collection's JSON array. With missingOk, a missing file reads
- * as an empty array — so the first entry of a fresh collection can be created
- * and lookups report "not found" rather than ENOENT.
- */
-async function readFileCollectionArray(filePath, { missingOk = false } = {}) {
-  return (await readFileCollection(filePath, { missingOk })).array;
-}
+/** A file() collection's extension as an editor knows it. */
+const FILE_FORMAT_NAMES = { '.yaml': 'YAML', '.yml': 'YAML', '.toml': 'TOML' };
 
-/** The array and the text it was read from (null for a missing file). */
-async function readFileCollection(filePath, { missingOk = false } = {}) {
-  let raw;
-  try {
-    raw = await fs.readFile(filePath, 'utf-8');
-  } catch (error) {
-    if (missingOk && error.code === 'ENOENT') return { array: [], raw: null };
-    throw error;
-  }
-  const array = JSON.parse(raw);
-  if (!Array.isArray(array)) {
-    throw new Error(`File collection is not an array: ${filePath}`);
-  }
-  return { array, raw };
+/**
+ * Refuse a file() collection whose file is not JSON, whether or not the file
+ * exists (a new entry would be written as JSON into it). Its entries cannot be
+ * rewritten keeping comments and layout, and listing it as empty hid them.
+ */
+function assertEditableFile(filePath) {
+  const extension = path.extname(filePath).toLowerCase();
+  if (extension === '.json') return;
+  const format = Object.hasOwn(FILE_FORMAT_NAMES, extension) ? `a ${FILE_FORMAT_NAMES[extension]} file` : 'a file that is not JSON';
+  throw new UneditableCollectionError(`This collection is stored in ${format}, which cannot be edited here. Edit the file directly, or convert it to JSON.`);
 }
 
 /**
- * A file() collection item's entry id, as Astro's file() loader derives it:
- * `(item.id ?? item.slug)?.toString()` (astro/dist/content/loaders/file.js).
- * So a numeric `id: 1` is the entry "1", and `id: 0` is not missing. Astro
- * skips an item whose id is empty; so does this (undefined).
- * @param {unknown} item - one element of the collection's array
- * @returns {string|undefined}
+ * Read a file() collection: its parsed content, an array of items or an
+ * object keyed by entry id (file-loader-items.js), and the text it was read
+ * from. A missing file reads as an empty array with no text, so the first
+ * entry of a fresh collection can be created and lookups report "not found"
+ * rather than ENOENT.
+ * @param {{filePath: string, hasParser?: boolean}} info - getCollectionLoaderInfo's
+ * @returns {Promise<{parsed: Array|Object, raw: string|null}>}
  */
-export function fileEntryId(item) {
-  if (item === null || typeof item !== 'object') return undefined;
-  const entryId = (item.id ?? item.slug)?.toString();
-  return entryId === '' ? undefined : entryId;
+async function readFileCollection({ filePath, hasParser = false }) {
+  assertEditableFile(filePath);
+  const raw = await readExistingText(filePath);
+  if (raw === null) return { parsed: [], raw: null };
+  const parsed = JSON.parse(raw);
+  if (Array.isArray(parsed)) return { parsed, raw };
+  if (!isKeyedCollection(parsed)) {
+    throw new Error(`File collection is neither an array nor an object: ${filePath}`);
+  }
+  // `file(path, { parser })` picks the entries out of the object itself (a list
+  // under one key, say), so its keys are not the entries.
+  if (hasParser) {
+    throw new UneditableCollectionError('This collection is read from its file by a custom parser, so it cannot be edited here. Edit the file directly.');
+  }
+  return { parsed, raw };
+}
+
+/** The entry with this id, `{data}`, or null. A repeated id is its first item. */
+function findFileEntry(parsed, entryId) {
+  if (isKeyedCollection(parsed)) return isEntryKey(parsed, entryId) ? { data: parsed[entryId] } : null;
+  const index = findEntryIndex(parsed, entryId);
+  return index < 0 ? null : { data: parsed[index] };
 }
 
 /** Whether an item has a key Astro reads as its id (`??`: not null or undefined). */
@@ -205,6 +220,13 @@ function newEntryIdentityKey(arr, entryData) {
   return hasIdentityValue(entryData.slug) ? 'slug' : 'id';
 }
 
+/** Whether a schema is sure to refuse `entryId` at a key: a literal of another value, or an undeclared key of a .strict() object. */
+function refusesName(schema, key, entryId) {
+  const property = schema?.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : null;
+  if (!property) return schema?.additionalProperties === false;
+  return property.const !== undefined && String(property.const) !== entryId;
+}
+
 /**
  * An entry as it is written: what the editor sent, with its identity fixed.
  * An existing entry keeps the key it is keyed by, with its stored value and
@@ -212,9 +234,10 @@ function newEntryIdentityKey(arr, entryData) {
  * break references to it. A slug-keyed entry gets no `id` it did not have (a
  * `.strict()` schema refuses one, and Astro would key the entry by it). A new
  * entry is written under the name it was created with, keeping the form's
- * value when it is that name (a number input's 5 stays 5).
+ * value when it is that name (a number input's 5 stays 5), and under the other
+ * key where the schema refuses that name at the usual one only.
  */
-function withEntryIdentity(storedItem, arr, entryId, entryData) {
+function withEntryIdentity(storedItem, arr, entryId, entryData, schema) {
   const next = { ...entryData };
   if (storedItem) {
     const identityKey = identityKeyOf(storedItem);
@@ -225,7 +248,11 @@ function withEntryIdentity(storedItem, arr, entryId, entryData) {
     }
     return next;
   }
-  const identityKey = newEntryIdentityKey(arr, entryData);
+  const usualKey = newEntryIdentityKey(arr, entryData);
+  const otherKey = usualKey === 'id' ? 'slug' : 'id';
+  const identityKey = refusesName(schema, usualKey, entryId) && !refusesName(schema, otherKey, entryId) ? otherKey : usualKey;
+  // Astro reads an id first, so one that is not the name cannot stay.
+  if (identityKey === 'slug') delete next.id;
   const sentValue = entryData[identityKey];
   next[identityKey] = hasIdentityValue(sentValue) && String(sentValue) === entryId ? sentValue : entryId;
   return next;
@@ -234,15 +261,6 @@ function withEntryIdentity(storedItem, arr, entryId, entryData) {
 /** The index of the item whose entry id (fileEntryId) is `entryId`, or -1. */
 function findEntryIndex(arr, entryId) {
   return arr.findIndex((item) => fileEntryId(item) === entryId);
-}
-
-/**
- * The array as file text. Given the text it replaces, unchanged entries keep
- * their original text and changed ones follow the file's style
- * (content-format.js); without it, plain two-space JSON.
- */
-function serializeFileCollection(arr, originalText = null) {
-  return serializeJson(arr, originalText);
 }
 
 /** The current text of a file, or null if it does not exist. */
@@ -266,7 +284,7 @@ export async function readContent(collection, slug, locale = null) {
   const info = await getCollectionLoaderInfo(collection);
 
   if (info.isFile) {
-    return readFileCollectionEntry(info.filePath, slug);
+    return readFileCollectionEntry(info, slug);
   }
 
   const filePath = await findExistingFile(info.baseDirectory, candidatePaths(info.baseDirectory, slug, locale));
@@ -283,13 +301,12 @@ export async function readContent(collection, slug, locale = null) {
   return { type: 'content', data: parsed.data, body: parsed.content, filePath, locale };
 }
 
-async function readFileCollectionEntry(filePath, entryId) {
-  const arr = await readFileCollectionArray(filePath, { missingOk: true });
-  const index = findEntryIndex(arr, entryId);
-  if (index < 0) {
+async function readFileCollectionEntry(info, entryId) {
+  const entry = findFileEntry((await readFileCollection(info)).parsed, entryId);
+  if (!entry) {
     throw new Error(`Content not found: ${entryId}`);
   }
-  return { type: 'data', data: arr[index], body: null, filePath, locale: null };
+  return { type: 'data', data: entry.data, body: null, filePath: info.filePath, locale: null };
 }
 
 /**
@@ -313,15 +330,18 @@ function newEntryExtension(effectiveType, allowedExtensions) {
  *   `saveOrder`: the editor page's number for this save (save-order.js). A save
  *   older than one that page already had written here is not written, and the
  *   result says `superseded: true`; a repeat of the newest is not written again.
+ *   `guard`: run just before the write, holding the checkout, so nothing a
+ *   publish brings in can come between; the write does not happen if it throws.
+ *   It must not write, or wait for anything that does.
  */
-export async function writeContent(collection, slug, { data, body, type, keepStoredBody = false, saveOrder = null }, locale = null) {
+export async function writeContent(collection, slug, { data, body, type, keepStoredBody = false, saveOrder = null, guard }, locale = null) {
   sanitizePath(collection);
   sanitizePath(slug);
 
   const info = await getCollectionLoaderInfo(collection);
 
   if (info.isFile) {
-    return writeFileCollectionEntry(info.filePath, slug, data, saveOrder);
+    return writeFileCollectionEntry(info, slug, data, saveOrder, guard);
   }
 
   const allowedExtensions = allowedContentExtensions(info.patterns);
@@ -361,6 +381,7 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
   const superseded = await withFileWriteQueue(filePath, async () => {
     const verdict = saveOrderVerdict(filePath, saveOrder);
     if (verdict !== 'write') return verdict === 'superseded';
+    await guard?.();
     const originalText = await readExistingText(filePath);
     let content;
     if (isJson) {
@@ -373,7 +394,7 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
       content = serializeJson(orderLike(original, data), originalText);
     } else {
       const bodyText = keepStoredBody ? (originalText === null ? '' : parseFrontmatter(originalText).content) : body || '';
-      content = serializeMarkdown(bodyText, data, originalText, { dateFields: dateFieldsFromSchema(info.jsonSchema) });
+      content = await serializeMarkdown(bodyText, data, originalText, { schema: info.jsonSchema });
     }
     await atomicWriteFile(filePath, content);
     recordWrittenSave(filePath, saveOrder);
@@ -388,40 +409,64 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
  * the on-disk format has exactly one definition.
  */
 export async function writeFileCollectionArray(filePath, array) {
-  await withFileWriteQueue(filePath, () => atomicWriteFile(filePath, serializeFileCollection(array)));
+  await withFileWriteQueue(filePath, () => atomicWriteFile(filePath, serializeJson(array)));
   return { filePath };
 }
 
-async function writeFileCollectionEntry(filePath, entryId, entryData, saveOrder = null) {
+/**
+ * An object-shaped file's text with one entry written under its key. The key
+ * is the whole identity: the entry is saved as sent, with no `id` added, and
+ * an `id` or `slug` inside it is ordinary data.
+ */
+function keyedCollectionText(parsed, raw, entryId, entryData) {
+  if (!isEntryKey(parsed, entryId) && Object.hasOwn(parsed, entryId)) {
+    // A `$schema` string: writing an entry there would replace it.
+    throw new ContentPathError('This name is reserved in this file');
+  }
+  const stored = findFileEntry(parsed, entryId);
+  setOwn(parsed, entryId, stored ? orderLike(stored.data, entryData) : entryData);
+  return serializeJson(parsed, raw);
+}
+
+/** An array file's text with one entry replaced in place, or added last. */
+function listCollectionText(arr, raw, entryId, entryData, schema) {
+  const index = findEntryIndex(arr, entryId);
+  const next = withEntryIdentity(index >= 0 ? arr[index] : null, arr, entryId, entryData, schema);
+  if (index >= 0) {
+    // Preserve array order (position), and the entry's own key order: the
+    // editor sends `id` last and keys in form order.
+    arr[index] = orderLike(arr[index], next);
+  } else {
+    arr.push(next);
+  }
+  return serializeJson(arr, raw);
+}
+
+async function writeFileCollectionEntry(info, entryId, entryData, saveOrder, guard) {
+  const { filePath } = info;
   const orderKey = `${filePath}\0${entryId}`;
   const superseded = await withFileWriteQueue(filePath, async () => {
     const verdict = saveOrderVerdict(orderKey, saveOrder);
     if (verdict !== 'write') return verdict === 'superseded';
-    const { array: arr, raw } = await readFileCollection(filePath, { missingOk: true });
-    const index = findEntryIndex(arr, entryId);
-    const next = withEntryIdentity(index >= 0 ? arr[index] : null, arr, entryId, entryData);
-    if (index >= 0) {
-      // Preserve array order (position), and the entry's own key order: the
-      // editor sends `id` last and keys in form order.
-      arr[index] = orderLike(arr[index], next);
-    } else {
-      arr.push(next);
-    }
-    await atomicWriteFile(filePath, serializeFileCollection(arr, raw));
+    await guard?.();
+    const { parsed, raw } = await readFileCollection(info);
+    const textWith = isKeyedCollection(parsed) ? keyedCollectionText : listCollectionText;
+    await atomicWriteFile(filePath, textWith(parsed, raw, entryId, entryData, info.jsonSchema));
     recordWrittenSave(orderKey, saveOrder);
     return false;
   });
   return { filePath, locale: null, superseded };
 }
 
-export async function deleteContent(collection, slug, locale = null) {
+/** @param {{guard?: () => Promise<void>}} [options] - as writeContent's */
+export async function deleteContent(collection, slug, locale = null, { guard } = {}) {
   sanitizePath(collection);
   sanitizePath(slug);
 
   const info = await getCollectionLoaderInfo(collection);
 
   if (info.isFile) {
-    return deleteFileCollectionEntry(info.filePath, slug);
+    return deleteFileCollectionEntry(info, slug, guard);
   }
 
   const filePath = await findExistingFile(info.baseDirectory, candidatePaths(info.baseDirectory, slug, locale));
@@ -432,19 +477,27 @@ export async function deleteContent(collection, slug, locale = null) {
 
   // Queued like writes, so a delete can't interleave with a pending save's
   // rename and resurrect the file.
-  await withFileWriteQueue(filePath, () => fs.unlink(filePath));
+  await withFileWriteQueue(filePath, async () => {
+    await guard?.();
+    await fs.unlink(filePath);
+  });
   return { deleted: filePath, locale };
 }
 
-async function deleteFileCollectionEntry(filePath, entryId) {
+async function deleteFileCollectionEntry(info, entryId, guard) {
+  const { filePath } = info;
   await withFileWriteQueue(filePath, async () => {
-    const { array: arr, raw } = await readFileCollection(filePath, { missingOk: true });
-    const index = findEntryIndex(arr, entryId);
-    if (index < 0) {
+    await guard?.();
+    const { parsed, raw } = await readFileCollection(info);
+    if (!findFileEntry(parsed, entryId)) {
       throw new Error(`Content not found: ${entryId}`);
     }
-    arr.splice(index, 1);
-    await atomicWriteFile(filePath, serializeFileCollection(arr, raw));
+    if (isKeyedCollection(parsed)) {
+      delete parsed[entryId];
+    } else {
+      parsed.splice(findEntryIndex(parsed, entryId), 1);
+    }
+    await atomicWriteFile(filePath, serializeJson(parsed, raw));
   });
   return { deleted: filePath, locale: null };
 }
@@ -453,9 +506,9 @@ export async function contentExists(collection, slug, locale = null) {
   const info = await getCollectionLoaderInfo(collection);
   if (info.isFile) {
     try {
-      const arr = await readFileCollectionArray(info.filePath, { missingOk: true });
-      return findEntryIndex(arr, slug) >= 0;
-    } catch {
+      return findFileEntry((await readFileCollection(info)).parsed, slug) !== null;
+    } catch (error) {
+      if (error instanceof UneditableCollectionError) throw error;
       return false;
     }
   }
@@ -482,17 +535,27 @@ export async function getAvailableLocales(collection, baseSlug, configuredLocale
 // Listing (mirrors the db.js functions collections.js depends on)
 // ---------------------------------------------------------------------------
 
+/**
+ * A file() collection's content for listing: one that cannot be read lists as
+ * empty, except one the store cannot edit, which says why.
+ */
+async function readForListing(info) {
+  try {
+    return (await readFileCollection(info)).parsed;
+  } catch (error) {
+    if (error instanceof UneditableCollectionError) throw error;
+    return [];
+  }
+}
+
 /** Distinct base slugs in a collection (locale-deduplicated), in stable order. */
 export async function listSlugs(collection) {
   const info = await getCollectionLoaderInfo(collection);
 
   if (info.isFile) {
-    try {
-      const arr = await readFileCollectionArray(info.filePath, { missingOk: true });
-      return arr.map((item, index) => fileEntryId(item) ?? String(index));
-    } catch {
-      return [];
-    }
+    const parsed = await readForListing(info);
+    if (isKeyedCollection(parsed)) return fileLoaderItems(parsed).map(({ id }) => id);
+    return parsed.map((item, index) => fileEntryId(item) ?? String(index));
   }
 
   const i18n = await getI18n();
@@ -536,19 +599,15 @@ export async function listEntries(collection) {
     }));
   }
 
-  let arr;
-  try {
-    arr = await readFileCollectionArray(info.filePath, { missingOk: true });
-  } catch {
-    return []; // as listSlugs
-  }
+  const parsed = await readForListing(info);
   const firstById = new Map();
-  for (const item of arr) {
-    const id = fileEntryId(item);
-    if (id !== undefined && !firstById.has(id)) firstById.set(id, item);
+  for (const { id, data } of fileLoaderItems(parsed)) {
+    if (!firstById.has(id)) firstById.set(id, data);
   }
-  return arr.map((item, index) => {
-    const slug = fileEntryId(item) ?? String(index);
+  const slugs = isKeyedCollection(parsed)
+    ? [...firstById.keys()]
+    : parsed.map((item, index) => fileEntryId(item) ?? String(index));
+  return slugs.map((slug) => {
     try {
       sanitizePath(slug); // as readContent
     } catch (error) {
@@ -565,7 +624,10 @@ export async function distinctCollections() {
   const schemas = await loadSchemas();
   const names = [];
   for (const name of Object.keys(schemas)) {
-    const slugs = await listSlugs(name);
+    const slugs = await listSlugs(name).catch((error) => {
+      if (error instanceof UneditableCollectionError) return [];
+      throw error;
+    });
     if (slugs.length > 0) names.push(name);
   }
   return names;

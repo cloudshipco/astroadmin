@@ -18,18 +18,9 @@ import assert from 'assert';
 import { pathToFileURL } from 'url';
 import { writeContent } from '../server/utils/content.js';
 import { astroadminLoader } from '../loader/index.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exit(1);
-  }
-}
+const { check, finish } = createChecker();
 
 // --- Seed the content store (treated as glob collections; no Astro config) ---
 await writeContent('pages', 'home', { data: { title: 'Home' }, body: '# Welcome', type: 'content' }, null);
@@ -95,6 +86,4 @@ await check('missing collection option throws', async () => {
   assert.throws(() => astroadminLoader({}), /collection.*required/i);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-process.exit(0);
+finish();

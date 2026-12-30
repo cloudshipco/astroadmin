@@ -10,34 +10,24 @@
  *
  *   bun tests/collection-label.test.js
  */
+import assert from 'node:assert/strict';
 import { collectionLabel, singularCollectionLabel } from '../ui/collection-label.js';
+import { createChecker } from './helpers/check.js';
 
-let failures = 0;
-function check(description, actual, expected) {
-  if (actual === expected) {
-    console.log(`  ok   ${description}`);
-  } else {
-    failures++;
-    console.log(`  FAIL ${description}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
-  }
-}
+const { check, finish } = createChecker();
 
 console.log('collectionLabel');
-check('camelCase is split into words', collectionLabel('announcementBanner'), 'Announcement banner');
-check('three words', collectionLabel('signUpForm'), 'Sign up form');
-check('kebab and snake case too', collectionLabel('blog-posts'), 'Blog posts');
-check('snake case', collectionLabel('team_members'), 'Team members');
-check('a single word is only capitalised', collectionLabel('pages'), 'Pages');
-check('an acronym-ish plural is left alone', collectionLabel('faqs'), 'Faqs');
+check('camelCase is split into words', () => assert.equal(collectionLabel('announcementBanner'), 'Announcement banner'));
+check('three words', () => assert.equal(collectionLabel('signUpForm'), 'Sign up form'));
+check('kebab and snake case too', () => assert.equal(collectionLabel('blog-posts'), 'Blog posts'));
+check('snake case', () => assert.equal(collectionLabel('team_members'), 'Team members'));
+check('a single word is only capitalised', () => assert.equal(collectionLabel('pages'), 'Pages'));
+check('an acronym-ish plural is left alone', () => assert.equal(collectionLabel('faqs'), 'Faqs'));
 
 console.log('singularCollectionLabel');
-check('a camelCase singular', singularCollectionLabel('announcementBanner'), 'Announcement banner');
-check('a plural of several words', singularCollectionLabel('blogPosts'), 'Blog post');
-check('-ies', singularCollectionLabel('categories'), 'Category');
-check('plain plural', singularCollectionLabel('articles'), 'Article');
+check('a camelCase singular', () => assert.equal(singularCollectionLabel('announcementBanner'), 'Announcement banner'));
+check('a plural of several words', () => assert.equal(singularCollectionLabel('blogPosts'), 'Blog post'));
+check('-ies', () => assert.equal(singularCollectionLabel('categories'), 'Category'));
+check('plain plural', () => assert.equal(singularCollectionLabel('articles'), 'Article'));
 
-if (failures > 0) {
-  console.log(`\n${failures} failed`);
-  process.exit(1);
-}
-console.log('\nall passed');
+finish();

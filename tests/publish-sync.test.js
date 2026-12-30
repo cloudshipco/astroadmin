@@ -28,6 +28,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-sync-')));
@@ -35,6 +36,10 @@ const remoteDir = path.join(tempRoot, 'remote.git');
 const projectRoot = path.join(tempRoot, 'site');
 const developerClone = path.join(tempRoot, 'developer');
 
+// Its own temporary folder: the upload checks count the server's staging
+// folders there, and another test running beside this one makes them too.
+process.env.TMPDIR = path.join(tempRoot, 'tmp');
+fs.mkdirSync(process.env.TMPDIR);
 process.env.ASTROADMIN_PROJECT_ROOT = projectRoot;
 process.env.GIT_ENABLED = 'true';
 process.env.GIT_AUTO_PUSH = 'true';
@@ -240,22 +245,24 @@ function installBarrier(spec) {
 }
 /** True when `promise` has not settled after `ms` (a save takes a few ms). */
 async function stillPending(promise, ms = 400) {
-  const pending = Symbol('pending');
-  return (await Promise.race([promise.then(() => null, () => null), new Promise((resolve) => setTimeout(() => resolve(pending), ms))])) === pending;
-}
-
-let passed = 0;
-class CheckFailed extends Error {}
-async function check(name, fn) {
+  let timer;
+  const pending = new Promise((resolve) => { timer = setTimeout(resolve, ms, true); });
   try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    throw new CheckFailed(name);
+    return await Promise.race([promise.then(() => false, () => false), pending]);
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+const checker = createChecker();
+// Each check starts from the remote's state, whether or not the last passed.
+const check = (name, run) => checker.check(name, async () => {
+  try {
+    await run();
+  } finally {
+    resetSite();
+  }
+});
 
 try {
   console.log('\n🧪 Publishing onto a remote that moved on\n' + '='.repeat(40));
@@ -436,6 +443,64 @@ try {
     }
   });
 
+  // A person on the server switches the checkout to a branch of their own,
+  // which is not for publishing, while a publish is at `point`. Nothing of
+  // it may reach the remote, and neither branch may be moved.
+  for (const [point, spec, { committed, moved = false }] of [
+    ['is cleaning photos, before it commits', ['before', 'rev-list'], { committed: false }],
+    ['is about to run git commit', ['before', 'commit'], { committed: true }],
+    ['has just committed', ['after', 'commit'], { committed: true }],
+    ['has rebased, before the checkout moves', ['after', 'rebase'], { committed: true, moved: true }],
+    ['is running the check, before it pushes', ['check'], { committed: true }],
+  ]) {
+    for (const [route, send] of [['publish', publish], ['the commit route', commitRoute]]) {
+      await check(`${route}: a branch switched to while it ${point} is not pushed or moved`, async () => {
+        git(projectRoot, 'switch', '-qc', 'preview');
+        // Where the branch check is the only one that can tell (`moved`), the
+        // two branches are at one commit: preview is made at the barrier.
+        if (!moved) {
+          writeFile(projectRoot, 'src/content/pages/draft.md', page('Draft'));
+          git(projectRoot, 'add', 'src/content/pages/draft.md');
+          git(projectRoot, 'commit', '-qm', 'a draft');
+        }
+        git(projectRoot, 'switch', '-q', 'main');
+        if (moved) git(projectRoot, 'branch', '-qD', 'preview');
+        if (moved) developerPushes('README.md', `# ${route}\n`);
+        const remoteBefore = remoteHead();
+        const mainBefore = localHead();
+        assert.equal((await save('home', `Home (${route}, ${point})`)).status, 200);
+        const barrier = installBarrier(spec);
+        try {
+          const sending = send();
+          await barrier.reached();
+          git(projectRoot, 'switch', '-q', ...(moved ? ['-c'] : []), 'preview');
+          const previewBefore = git(projectRoot, 'rev-parse', 'preview');
+          const mainThen = git(projectRoot, 'rev-parse', 'main');
+          barrier.release();
+          const { status, body } = await sending;
+          assert.equal(status, committed ? 500 : 409, JSON.stringify(body));
+          assertNoServerPath(body);
+          assert.equal(remoteHead(), remoteBefore, 'nothing was pushed');
+          assert.equal(tryGit(projectRoot, 'symbolic-ref', '--short', 'HEAD'), 'preview', 'the checkout is where they put it');
+          assert.equal(git(projectRoot, 'rev-parse', 'main'), mainThen, 'main was not moved');
+          if (!committed) assert.equal(mainThen, mainBefore, 'nothing committed');
+          // The one commit git was already starting is the only thing it can hold.
+          if (spec.join(' ') !== 'before commit') assert.equal(git(projectRoot, 'rev-parse', 'preview'), previewBefore, 'preview was not moved');
+          assert.match(readSite('src/content/pages/home.md'), committed && !moved && spec[0] !== 'before' ? /Home/ : /Home \(/, "the editor's text is kept");
+        } finally {
+          barrier.remove();
+          resetSite();
+          git(projectRoot, 'branch', '-qD', 'preview');
+        }
+        // Control: back on its branch, it publishes.
+        assert.equal((await save('about', `About (${route}, ${point})`)).status, 200);
+        const again = await send();
+        assert.equal(again.status, 200, JSON.stringify(again.body));
+        assert.equal(remoteHead(), localHead());
+      });
+    }
+  }
+
   await check('there is no pull route: publishing rebases onto the upstream itself', async () => {
     const response = await fetch(`${base}/api/git/pull`, {
       method: 'POST',
@@ -553,7 +618,8 @@ try {
     await upload.response.catch(() => {});
     assert.equal((await save('home', 'Home (after abandoned upload)')).status, 200);
     const publishing = publish();
-    assert.ok(!(await stillPending(publishing, 5000)), 'publish is not held up by the abandoned upload');
+    // A stranded hold never ends, so the limit only has to outlast a slow machine.
+    assert.ok(!(await stillPending(publishing, 60000)), 'publish is not held up by the abandoned upload');
     assert.equal((await publishing).status, 200);
     assert.deepEqual(siteImages().filter((name) => !imagesBefore.has(name)), [], 'nothing from it in the site');
     const deadline = Date.now() + 3000;
@@ -590,12 +656,8 @@ try {
       resetSite();
     }
   });
-
-  console.log(`\n📊 ${passed} checks passed.`);
-} catch (error) {
-  if (!(error instanceof CheckFailed)) console.error(error);
-  process.exitCode = 1;
 } finally {
   server.close();
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
+checker.finish();

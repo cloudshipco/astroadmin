@@ -10,13 +10,9 @@
 
 import assert from 'node:assert';
 import { resolvePreviewTarget } from '../ui/preview-routes.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-function check(name, fn) {
-  fn();
-  console.log(`✅ ${name}`);
-  passed++;
-}
+const { check, finish } = createChecker();
 
 // A site whose homepage is its own single-entry collection, plus the usual
 // pages, a multi-entry collection on a static route, and one on a {slug} route.
@@ -119,5 +115,4 @@ check('a configured trailing slash on a route still matches', () => {
     { collection: 'articles', slug: 'first-post' });
 });
 
-console.log('\n========================================\n');
-console.log(`📊 ${passed} checks passed.`);
+finish();

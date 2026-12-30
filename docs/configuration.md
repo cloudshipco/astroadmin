@@ -36,6 +36,14 @@ that URL's port. A URL on another host, or one with no port, starts Astro on
 4321 with a warning; for those, start Astro yourself and pass `--no-astro`.
 A path on the URL is treated as the site's `base`.
 
+When the preview is served through a proxy, Vite refuses the public host name
+unless it is allowed. In the preview AstroAdmin runs, the `astroadmin()`
+integration adds that one host, taken from `preview.url`, to the site's own
+`vite.server.allowedHosts`. If you start Astro yourself, start it with
+`ASTROADMIN_PROJECT_ROOT` set to the site's directory, and `PREVIEW_URL` too
+if that is where the URL is set; without the first it counts as an ordinary
+`astro dev` and nothing is added.
+
 Each entry is previewed at a page of the site:
 
 - a `pages` entry at `/<slug>`, and `pages/home` at `/`;
@@ -76,6 +84,40 @@ site's base path. The link never points outside `publicUrl`'s origin.
 rest follow in their natural order. The default is `['pages']`. When two
 collections preview at the same page, the one listed first is selected when
 an editor navigates to that page in the preview.
+
+## Single-entry collections
+
+Some collections hold one entry the site always reads: its settings, a
+banner. The editor offers no "+ New" and no Delete for these, and the server
+refuses both, since a second entry would never be shown and a missing one
+usually breaks the build.
+
+A `file()` collection stored as a list, whose schema fixes the entry's id, is
+recognised with no configuration (in a file that is an object, the keys are the
+ids, so it can hold several entries):
+
+```javascript
+const siteSettings = defineCollection({
+  loader: file('src/content/site-settings.json'),
+  schema: z.object({ id: z.literal('site-settings'), siteName: z.string() }),
+});
+```
+
+So is one whose entries are keyed by a fixed `slug`, where the schema is
+`.strict()` and declares no `id` (otherwise an entry could carry an `id` of its
+own). List any other in `singletons`:
+
+```javascript
+export default {
+  singletons: ['siteSettings'],
+};
+```
+
+While the collection is empty its "+ New" is offered, so the entry can be
+created (under its fixed id, where the schema sets one). If it already holds
+more than one, the extra ones can be deleted. On a site with translations,
+the last file in the default language is the one that cannot be deleted; any
+other translation can.
 
 ## Authentication
 
@@ -211,7 +253,10 @@ Publish runs these steps, in order:
    checkout is already in the middle of a rebase or merge (someone left one
    unfinished on the server), publishing is refused before anything is
    committed, and the editor's saves stay as they are. A commit someone
-   force-pushed away upstream is not brought back. A repository where any
+   force-pushed away upstream is not brought back (AstroAdmin keeps its own
+   record of the upstream, by the remote's name and by its URL; giving the
+   branch a remote under both a new name and a new URL starts a new record,
+   so do that once the checkout is up to date). A repository where any
    file, anywhere, goes through a git filter (Git LFS or another) is
    refused, even outside the site's folder (for example a Git LFS folder
    elsewhere in a monorepo). The refusal comes before
@@ -286,6 +331,16 @@ own installed Astro (`astro build`, under Bun with automatic installs turned
 off). It times out after `build.checkTimeoutMs` (default 300000, five
 minutes).
 
+The worktree is made in a directory with the same top-level directory as the
+site, which Astro needs to build components from linked packages: the system's
+temporary directory if that qualifies, else the user's cache directory
+(`$XDG_CACHE_HOME` or `~/.cache`, in `astroadmin/worktrees/`), else the
+repository's git directory (`.git/astroadmin/worktrees/`). In the git
+directory it is inside the checkout, so a `tsconfig.json` missing from the
+commit but present in the checkout would be used; set `XDG_CACHE_HOME` to a
+writable directory near the site to avoid that. It is deleted after the check,
+and one left by a crash is deleted by a later publish once it is a day old.
+
 The check keeps Astro's image cache from one check to the next, in the
 repository's git directory (`.git/astroadmin/check-image-cache/`, one folder per site), so a
 check optimises only the images that are new since the last one. It is the
@@ -320,7 +375,7 @@ environment, and from the production build's before a deploy. That build
 times out after `build.productionTimeoutMs` (default 300000, five minutes);
 on a timeout its whole process group is stopped and nothing is deployed. Sites that use git submodules, or workspace packages linked back
 into the same repository, are refused, because the worktree cannot reproduce
-them; `npx astroadmin doctor` reports both.
+them; `npx --no astroadmin doctor` reports both.
 
 An `.mdx` body can import modules and run code during this build, so anyone
 who can save an MDX entry can run code on the machine running AstroAdmin.
@@ -354,6 +409,61 @@ in the Astro config, which applies the crop at build time; a stored crop on a
 site without that service fails the build, and so the publish check. The
 focal point needs no setting. See [Focal point](./optimised-images.md#focal-point)
 and [Crop](./optimised-images.md#crop).
+
+### Where a photo was taken
+
+A phone writes the place a photo was taken into the file, and anyone can
+download the file from the site. So the editor removes from every upload,
+before it is stored:
+
+- the location: GPS position, and place names such as the city or street
+- camera and lens serial numbers, and the camera owner's name
+- the camera maker's private notes, which can hold any of these (Apple's
+  are kept)
+
+The picture is not re-encoded. Its orientation, colour profile, copyright,
+artist, credit and other details stay, and a file with nothing to remove is
+stored byte for byte. JPEG, PNG, WebP, AVIF, GIF, MP4 and WebM files are
+covered, and photos embedded in an SVG as base64. Cleaning a photo that carries
+Content Credentials (C2PA) invalidates their signature.
+
+This is best effort, not a guarantee. It knows the places cameras, phones,
+drones and common photo and video software write a location. One stored some
+other way can be missed without a warning, such as a photo percent-encoded in
+an SVG, or a position only spoken, drawn in the picture or typed in a caption.
+
+If a file holds a location that cannot be removed safely (a GoPro video's
+position track, or the subtitles some drones write), the upload is refused and the editor is asked for a
+copy without it.
+
+Publish and Commit check new and changed photos and videos under `git.paths`
+as well, for files that were copied in by hand, HEIC, MOV and TIFF among them
+(a TIFF is checked but not cleaned). One that cannot be cleaned or read
+does not stop the publish: it is logged, and the editor sees a warning that
+names it (`mediaWarnings` in the publish response). Only what git would
+commit is checked. With git switched off, or for a file git ignores or one
+outside `git.paths`, a photo copied in by hand goes to the build and the
+deploy as it is; uploads are cleaned either way. Files already published
+are not changed, and neither is the repository's history: if someone
+committed a photo with its location and that commit has not been pushed yet,
+the warning says so, even when a later commit cleans or deletes the photo.
+To keep it out of the public history, rewrite those commits before you
+publish.
+
+A photo being written goes first into `.astroadmin/partial/` in the site's
+root, which git ignores and no build reads. If the server stops half way, the
+next publish or commit deletes what it left there. If that folder cannot be
+made (the admin may write to the image folders only), the photo is written
+beside its final place instead, and a copy left by a stopped server is yours to
+delete.
+
+To keep everything the camera wrote:
+
+```javascript
+export default {
+  images: { stripLocation: false },
+};
+```
 
 ## Translations
 

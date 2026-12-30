@@ -23,6 +23,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import express from 'express';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-cross-origin-')));
@@ -67,17 +68,7 @@ const homePath = path.join(projectRoot, 'src/content/pages/home.md');
 const otherPath = path.join(projectRoot, 'src/content/pages/other.md');
 const imagesDir = path.join(projectRoot, 'public/images');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -308,5 +299,4 @@ await check('ALLOWED_ORIGINS names the admin when the Host the app sees is not p
 });
 
 fs.rmSync(projectRoot, { recursive: true, force: true });
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
-process.exit(process.exitCode || 0);
+finish();

@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { liveSiteHref } from '../ui/live-url.js';
 import * as previewRoutes from '../ui/preview-routes.js';
+import { createChecker } from './helpers/check.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(path.join(dir, '../ui/dashboard.js'), 'utf8');
@@ -32,12 +33,7 @@ assert.ok(setLiveSrc, 'setLivePagePath not found in dashboard.js');
 const previewOriginSrc = src.match(/function previewOrigin\(\) \{[\s\S]*?\n\}/)?.[0];
 assert.ok(previewOriginSrc, 'previewOrigin not found in dashboard.js');
 
-let passed = 0;
-let failed = 0;
-function check(name, fn) {
-  try { fn(); passed++; console.log(`✅ ${name}`); }
-  catch (e) { failed++; console.error(`❌ ${name}\n   ${e.message}`); }
-}
+const { check, finish } = createChecker();
 
 const PAGES = [
   { collection: 'pages', slug: 'home' },
@@ -115,5 +111,4 @@ check('base path: a path outside the preview base is ignored, not linked', () =>
   assert.strictEqual(navigate({ ...withBase, pathname: '/sitemap/' }).href, undefined);
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exitCode = 1;
+finish();

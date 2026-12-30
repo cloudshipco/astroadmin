@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Window } from 'happy-dom';
 import { readJson } from '../ui/api-response.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-save-body-')));
@@ -54,17 +55,7 @@ const PAGE = `---\ntitle: About\nblocks:\n  - type: hero\n    heading: Hello\n--
 const pagePath = path.join(projectRoot, 'src/content/pages/about.md');
 writeProjectFile('src/content/pages/about.md', PAGE);
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const matter = (await import('gray-matter')).default;
 const storedBody = () => matter(fs.readFileSync(pagePath, 'utf8')).content;
@@ -219,9 +210,9 @@ await check('editor: a markdown entry whose schema has blocks shows its body', a
   const schemaResponse = () => new Response(JSON.stringify({ collection: { schema: BLOCKS_SCHEMA } }), { headers: { 'Content-Type': 'application/json' } });
   const render = extract('async function renderEditor(entryData, ctx)',
     ['document', 'fetch', 'collectionApiPath', 'generateForm', 'installSaver', 'showEntryProblems',
-      'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson'],
+      'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson', 'formHoldsEntry'],
     [document, async () => schemaResponse(), (name) => `/api/collections/${name}`, () => '<input name="title">',
-      () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson]);
+      () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson, () => true]);
   document.body.innerHTML = '<div id="editorForm"></div>';
   await render({ type: 'content', data: { title: 'About' }, body: BODY }, { collection: 'pages', slug: 'about', locale: null, myLoad: 1 });
   const textarea = document.getElementById('markdown-body');
@@ -267,5 +258,4 @@ await check('dashboard: the saver builds its request with savePayload', () => {
 });
 
 fs.rmSync(projectRoot, { recursive: true, force: true });
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} passed${process.exitCode ? ', some FAILED' : ''}\n`);
+finish();

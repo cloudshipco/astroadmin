@@ -27,6 +27,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import fsPromises from 'fs/promises';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 // The site and the admin's working directory are siblings, as on a server
@@ -47,6 +48,9 @@ delete process.env.ADMIN_PASSWORD_HASH;
 delete process.env.ASTROADMIN_CONTENT_STORE;
 // The development error middleware is the one that forwarded messages.
 delete process.env.NODE_ENV;
+
+// Made before the capture below, so its lines are printed, not captured.
+const { check, finish } = createChecker();
 
 // The server log: everything the app writes, kept for the positive controls.
 const serverLog = [];
@@ -101,18 +105,6 @@ function assertLogged(mark, ...fragments) {
   const logged = serverLog.slice(mark).join('\n');
   for (const fragment of fragments) {
     assert.ok(logged.includes(fragment), `positive control: the server log has the original error (${fragment}); it has:\n${logged.slice(0, 2000)}`);
-  }
-}
-
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    report(`✅ ${name}`);
-  } catch (error) {
-    report(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
   }
 }
 
@@ -180,11 +172,15 @@ try {
   });
 
   await check('GET /api/images/entry-file: a file it cannot open', async () => {
-    // Refused before sendFile (resolving the unreadable file fails the
-    // containment check): a fixed 400, nothing of the path.
+    // Bun up to 1.4 cannot resolve an unreadable file, so the containment
+    // check refuses it; later ones can, and opening it then fails.
     const response = await request('/api/images/entry-file?collection=posts&slug=a&path=./locked.png');
-    assert.equal(response.status, 400, response.body);
-    assert.deepEqual(response.json, { success: false, error: 'That image is outside the project\'s image folders' });
+    const refusals = {
+      400: 'That image is outside the project\'s image folders',
+      500: 'Failed to read the image',
+    };
+    assert.ok(Object.hasOwn(refusals, response.status), `${response.status} ${response.body}`);
+    assert.deepEqual(response.json, { success: false, error: refusals[response.status] });
     assertNoServerPath('entry-file', response.body);
   });
 
@@ -322,9 +318,6 @@ try {
     const { clearSchemaCache } = await import('../server/utils/collections.js');
     clearSchemaCache();
   }
-
-  report('='.repeat(40));
-  report(`\n📊 ${passed} checks passed.\n`);
 } finally {
   server.close();
   for (const target of [lockedEntryImage, lockedPublicImage]) fs.chmodSync(target, 0o644);
@@ -332,4 +325,4 @@ try {
   fs.chmodSync(postsDir, 0o755);
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-process.exit(process.exitCode || 0);
+finish();

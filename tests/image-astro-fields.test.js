@@ -30,6 +30,7 @@ import zlib from 'zlib';
 import { spawnSync } from 'child_process';
 import { Window } from 'happy-dom';
 import { linkNodeModules } from './link-node-modules.js';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -112,17 +113,7 @@ writeProjectFile('src/assets/images/same.png', SOURCE_SAME);
 writeProjectFile('src/content/assets/images/same.png', CONTENT_SAME);
 fs.writeFileSync(path.join(path.dirname(projectRoot), `${path.basename(projectRoot)}-outside.png`), png(1, 2, 3));
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { parseAstroSchemas, IMAGE_MARKER } = await import('../server/utils/schema-parser.js');
 const { enrichSchemaWithBlockTypes } = await import('../server/utils/block-types.js');
@@ -272,12 +263,9 @@ try {
     registerEntryContext(() => null);
     assert.equal(resolveImageUrl('../assets/images/same.png'), '/assets/images/same.png');
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
   fs.rmSync(path.join(path.dirname(projectRoot), `${path.basename(projectRoot)}-outside.png`), { force: true });
 }
-process.exit(process.exitCode || 0);
+finish();

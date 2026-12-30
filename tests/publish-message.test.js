@@ -1,5 +1,6 @@
 import assert from 'assert';
 import { buildPublishMessage } from '../server/api/publish.js';
+import { createChecker } from './helpers/check.js';
 
 const cases = [
   {
@@ -31,12 +32,9 @@ const cases = [
 
 console.log('\n🧪 Publish message\n' + '='.repeat(40));
 
-let passed = 0;
+const { check, finish } = createChecker();
 for (const testCase of cases) {
-  assert.equal(buildPublishMessage(testCase.input), testCase.expected, testCase.name);
-  passed++;
-  console.log(`✅ ${testCase.name}`);
+  check(testCase.name, () => assert.equal(buildPublishMessage(testCase.input), testCase.expected));
 }
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

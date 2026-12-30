@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -168,18 +169,7 @@ const MENU_TEXT = `[
 `;
 writeProjectFile(MENU_FILE, MENU_TEXT);
 
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failures.push(name);
-    console.log(`❌ ${name}\n   ${String(error.stack || error.message).split('\n').join('\n   ')}`);
-  }
-}
+const { check, finish } = createChecker();
 
 const { generateForm, extractFormData, setupFormHandlers, bindOriginalValues, setReferenceInputValue } =
   await import('../ui/form-generator.js');
@@ -498,15 +488,12 @@ try {
       showEntryProblems(form, { ...validation, issues: [...validation.issues, { ...tagsIssue, path: 'points' }] }, schema);
       const messages = [...form.querySelectorAll('.field-problem')].map((element) => element.textContent);
       form.remove();
-      assert.ok(messages.includes('Needs at least 1 item. Or leave it out: add an item and delete it, and it is saved as not set.'), `${label}: ${JSON.stringify(messages)}`);
-      assert.ok(messages.includes('Needs at least 1 item.'), `${label}: the required list: ${JSON.stringify(messages)}`);
+      assert.ok(messages.includes('Tags needs at least 1 item. Or leave it out: add an item and delete it, and it is saved as not set.'), `${label}: ${JSON.stringify(messages)}`);
+      assert.ok(messages.includes('Points needs at least 1 item.'), `${label}: the required list: ${JSON.stringify(messages)}`);
     }
   });
 } finally {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed${failures.length ? `, ${failures.length} failed` : ''}.\n`);
-if (failures.length) process.exitCode = 1;
+finish();

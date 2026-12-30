@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Window } from 'happy-dom';
 import { readJson } from '../ui/api-response.js';
+import { createChecker } from './helpers/check.js';
 
 /** A real JSON Response: the dashboard reads bodies through readJson (ui/api-response.js). */
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -43,18 +44,7 @@ globalThis.fetch = async (url) => {
   return jsonResponse(routes.get(key));
 };
 
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
-  try {
-    await fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.message}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 
 /** No element was injected: the only <img> elements are the ones we expect. */
 function assertNoInjectedImg(root, label, allowedSrcs = []) {
@@ -64,7 +54,8 @@ function assertNoInjectedImg(root, label, allowedSrcs = []) {
 }
 
 const changesPanel = await import('../ui/changes-panel.js');
-const { generateForm } = await import('../ui/form-generator.js');
+const { generateForm, formHoldsEntry } = await import('../ui/form-generator.js');
+const { textareaContent } = await import('../ui/escape-html.js');
 const { openImageLibrary } = await import('../ui/image-library.js');
 const { openReferencePicker } = await import('../ui/reference-picker.js');
 
@@ -174,6 +165,19 @@ await check('dashboard: a virtual page with a hostile file name renders it as te
   assert.deepEqual(codes, [`src/pages/${HOSTILE.replace('.md', '.astro')}`, `/${HOSTILE}`]);
 });
 
+await check('dashboard: a virtual page says why a collection cannot be edited, escaped, and links only the others', () => {
+  const fnSrc = dashboardSrc.match(/function renderVirtualPagePanel\(page\) \{[\s\S]*?\n\}/)?.[0];
+  document.body.innerHTML = '<div id="editorForm"></div>';
+  const collections = [{ name: 'team', entries: [], uneditable: HOSTILE }, { name: 'posts', entries: ['a'] }];
+  const render = new Function('document', 'allCollections', 'navigateToCollection', 'collectionLabel',
+    `${escapeSrc}\n${fnSrc}\nreturn renderVirtualPagePanel;`)(document, collections, () => {}, (name) => name);
+  render({ path: 'src/pages/x.astro', url: '/x', collections: ['team', 'posts'] });
+  const form = document.getElementById('editorForm');
+  assertNoInjectedImg(form, 'virtual page panel');
+  assert.ok(form.textContent.includes(`team: ${HOSTILE}`), form.textContent);
+  assert.deepEqual([...form.querySelectorAll('.collection-link')].map((link) => link.dataset.collection), ['posts']);
+});
+
 await check('dashboard: the markdown body textarea holds the file body byte for byte', async () => {
   // The real renderEditor, run with the loaders it calls stubbed: what the
   // editor shows (textarea.value) is what the next save writes back.
@@ -181,10 +185,10 @@ await check('dashboard: the markdown body textarea holds the file body byte for 
   assert.ok(fnSrc, 'renderEditor not found');
   const schemaResponse = () => jsonResponse({ collection: { schema: { type: 'object', properties: { title: { type: 'string' } } } } });
   const render = new Function('document', 'fetch', 'collectionApiPath', 'generateForm', 'installSaver', 'showEntryProblems',
-    'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson',
+    'collapseAllBlocks', 'setupBlockFocus', 'loadSeq', 'bindOriginalValues', 'readJson', 'formHoldsEntry', 'textareaContent',
     `${escapeSrc}\n${fnSrc}\nreturn renderEditor;`)(
     document, async () => schemaResponse(), (name) => `/api/collections/${name}`, () => '<input name="title">',
-    () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson,
+    () => {}, () => {}, () => {}, () => {}, 1, () => {}, readJson, formHoldsEntry, textareaContent,
   );
   const bodies = [
     'Literal &lt;b&gt; in prose, and &amp; an ampersand entity.\n\n</textarea><script>alert(1)</script>\n\nAfter the close tag.\n',
@@ -205,6 +209,21 @@ await check('dashboard: the markdown body textarea holds the file body byte for 
   }
 });
 
+await check('dashboard: an entry no form can hold is shown as text, with no form', async () => {
+  const fnSrc = dashboardSrc.match(/async function renderEditor\(entryData, ctx\) \{[\s\S]*?\n\}/)?.[0];
+  const render = new Function('document', 'fetch', 'collectionApiPath', 'loadSeq', 'readJson', 'formHoldsEntry', 'textareaContent',
+    `${fnSrc}\nreturn renderEditor;`)(
+    document, async () => jsonResponse({ collection: { schema: { type: 'object', properties: {} } } }), (name) => name, 1, readJson, formHoldsEntry, textareaContent,
+  );
+  const stored = `</textarea>${HOSTILE}`;
+  document.body.innerHTML = '<div id="editorForm"></div>';
+  await render({ type: 'data', data: stored }, { collection: 'labels', slug: 'p', locale: null, myLoad: 1 });
+  const editor = document.getElementById('editorForm');
+  assertNoInjectedImg(editor, 'stored entry');
+  assert.equal(JSON.parse(editor.querySelector('textarea[readonly]').value), stored);
+  assert.equal(editor.querySelector('form, [name]'), null);
+});
+
 await check('dashboard: no error message or markdown body is interpolated unescaped', () => {
   // Source-level: these sit inside the big async loaders. An error message can
   // echo a slug or a server path; the body is the editor's own markdown, which in
@@ -213,6 +232,4 @@ await check('dashboard: no error message or markdown body is interpolated unesca
   assert.deepEqual(offenders, [], `unescaped: ${offenders.join(', ')}`);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} passed, ${failures.length} failed\n`);
-if (failures.length > 0) process.exit(1);
+finish();

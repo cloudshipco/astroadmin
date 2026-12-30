@@ -39,18 +39,9 @@ import sharpService from 'astro/assets/services/sharp';
 import { baseService, hashTransform } from 'astro/assets';
 import service from '../components/image-service.js';
 import { cropPixels } from '../components/crop.js';
+import { createChecker } from './helpers/check.js';
 
-let passed = 0;
-function check(name, fn) {
-  fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
-}
-async function checkAsync(name, fn) {
-  await fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
-}
+const { check, finish } = createChecker();
 
 const config = {
   endpoint: { route: '/_image' },
@@ -174,20 +165,20 @@ async function pixels(data) {
 }
 
 const png = await regionPng();
-await checkAsync('transform with a crop returns the region at its pixel size, holding only its colour', async () => {
+await check('transform with a crop returns the region at its pixel size, holding only its colour', async () => {
   const options = service.validateOptions({ src: '/photo.png', width: 50, height: 30, format: 'png', crop }, config);
   const { data, format } = await service.transform(png, options, config, logger);
   assert.strictEqual(format, 'png');
   assert.deepStrictEqual(await pixels(data), { width: 50, height: 30, colours: ['0,0,255'] });
 });
 
-await checkAsync('transform with a crop and a smaller width resizes the cropped region', async () => {
+await check('transform with a crop and a smaller width resizes the cropped region', async () => {
   const options = service.validateOptions({ src: '/photo.png', width: 25, height: 15, format: 'png', crop }, config);
   const { data } = await service.transform(png, options, config, logger);
   assert.deepStrictEqual(await pixels(data), { width: 25, height: 15, colours: ['0,0,255'] });
 });
 
-await checkAsync('transform crops a rotated source against its rotated size', async () => {
+await check('transform crops a rotated source against its rotated size', async () => {
   // 100x50 with the left half green, marked EXIF orientation 6 (rotate 90°
   // clockwise to display): shown, it is 50x100 with the green on top. A crop
   // of the top 40% in display terms (clear of the colour boundary at the
@@ -215,7 +206,7 @@ await checkAsync('transform crops a rotated source against its rotated size', as
   }
 });
 
-await checkAsync('transform keeps an animated WebP animated through a crop (every frame cropped)', async () => {
+await check('transform keeps an animated WebP animated through a crop (every frame cropped)', async () => {
   // Two 100x50 frames, red then green, joined as an animated WebP. The crop
   // (left 20, top 10, 50x30 of each FRAME) must come back as two pages of
   // 50x30, each its frame's colour, with the delays kept. Read without
@@ -241,7 +232,7 @@ await checkAsync('transform keeps an animated WebP animated through a crop (ever
   assert.notDeepStrictEqual(frames[0].colours, frames[1].colours, 'the two frames differ');
 });
 
-await checkAsync('transform hands a 16-bit PNG to the parent at 16 bits', async () => {
+await check('transform hands a 16-bit PNG to the parent at 16 bits', async () => {
   // A noisy 16-bit source: the parent's resize of a 16-bit crop and of the
   // same crop reduced to 8 bits first encode to different bytes, so the
   // intermediate's depth is visible in the output. Ours must match the
@@ -267,7 +258,7 @@ await checkAsync('transform hands a 16-bit PNG to the parent at 16 bits', async 
   assert.ok(ours.equals(from16), 'byte-identical to the parent on the 16-bit crop');
 });
 
-await checkAsync('transform without a crop returns the parent\'s bytes', async () => {
+await check('transform without a crop returns the parent\'s bytes', async () => {
   const options = service.validateOptions({ src: '/photo.png', width: 50, height: 25, format: 'webp', quality: 80 }, config);
   const ours = await service.transform(png, { ...options }, config, logger);
   const parent = await sharpService.transform(png, { ...options }, config, logger);
@@ -275,7 +266,7 @@ await checkAsync('transform without a crop returns the parent\'s bytes', async (
   assert.ok(Buffer.from(ours.data).equals(Buffer.from(parent.data)), 'byte-identical to the parent');
 });
 
-await checkAsync('transform with format svg ignores the crop: the parent returns the SVG bytes as they are', async () => {
+await check('transform with format svg ignores the crop: the parent returns the SVG bytes as they are', async () => {
   // The parent short-circuits an SVG (its bytes back, format 'svg'); a crop
   // must not rasterise it first, or PNG bytes would be served as SVG.
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#f00"/></svg>');
@@ -285,4 +276,4 @@ await checkAsync('transform with format svg ignores the crop: the parent returns
   assert.ok(Buffer.from(ours.data).equals(svg), 'the SVG bytes unchanged');
 });
 
-console.log(`\nimage-service: ${passed} passed`);
+finish();

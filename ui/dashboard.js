@@ -14,6 +14,8 @@ import {
   formatBlockType,
   newEntryValues,
   reindexItems,
+  collapseBlocks,
+  formHoldsEntry,
 } from './form-generator.js';
 import { resolvePreviewTarget, previewPathToSitePath, componentPreviewPath } from './preview-routes.js';
 import {
@@ -31,12 +33,13 @@ import { openReferencePicker } from './reference-picker.js';
 import { toggleChangesPanel, getChangesCount, showPublishDialog } from './changes-panel.js';
 import { initEntryPicker, syncEntryPickerLabel } from './entry-picker.js';
 
-import { escapeHtml } from './escape-html.js';
+import { escapeHtml, textareaContent } from './escape-html.js';
 import { savePayload } from './save-payload.js';
 import { liveSiteHref } from './live-url.js';
 import { showEntryProblems, renderPublishProblems, localeToOpen, goToField } from './content-problems.js';
 import { readJson, failureText, ApiResponseError } from './api-response.js';
 import { loadAdminConfig } from './admin-config.js';
+import { showMediaWarnings } from './media-warnings.js';
 import { collectionLabel, singularCollectionLabel } from './collection-label.js';
 
 // Reference fields can appear anywhere a field can — including inside the array item
@@ -86,7 +89,7 @@ let i18nConfig = {
   defaultLocale: 'en',
   locales: ['en'],
 };
-let currentLocale = null; // Current locale being edited (null if i18n disabled)
+let currentLocale = null; // The language being edited (null if i18n disabled); see localeOf
 let entryLocales = []; // Which locales exist for current entry
 
 // Check authentication
@@ -191,12 +194,27 @@ function populatePageSelector(collections, i18nInfo = null, staticPages = []) {
     const optgroup = document.createElement('optgroup');
     optgroup.label = collectionLabel(collection.name);
 
+    // A collection that cannot be edited here says why, in place of entries.
+    if (collection.uneditable) {
+      const note = document.createElement('option');
+      note.value = '';
+      note.disabled = true;
+      note.dataset.note = '';
+      note.textContent = collection.uneditable;
+      optgroup.appendChild(note);
+    }
+
     // Add "+ New" option at top of each collection
-    const newOption = document.createElement('option');
-    newOption.value = `new:${collection.name}`;
-    newOption.textContent = `+ New ${singularCollectionLabel(collection.name)}...`;
-    newOption.className = 'new-item-option';
-    optgroup.appendChild(newOption);
+    const { singleton } = collection;
+    if (canAddEntry(collection)) {
+      const newOption = document.createElement('option');
+      newOption.value = `new:${collection.name}`;
+      // One entry is not one of several: "Site settings", not "Site setting".
+      const label = singleton ? collectionLabel(collection.name) : singularCollectionLabel(collection.name);
+      newOption.textContent = `+ New ${label}...`;
+      newOption.className = 'new-item-option';
+      optgroup.appendChild(newOption);
+    }
 
     collection.entries.forEach(slug => {
       const option = document.createElement('option');
@@ -258,13 +276,36 @@ function humaniseSlug(slug) {
 // ============================================
 
 /**
+ * The language a collection's entries are read, saved and deleted in now, or
+ * null where they have none: i18n is off, or the server says the collection
+ * has no translations (a file() collection keeps every entry in one file, so
+ * its "French" save overwrote the entry). Never read currentLocale for an
+ * entry directly: it stays the editor's choice while such a collection is open.
+ */
+function localeOf(collectionName) {
+  if (!i18nConfig.enabled) return null;
+  const collection = allCollections.find(c => c.name === collectionName);
+  return collection?.translatable === false ? null : currentLocale;
+}
+
+/** ` (FR)` after an entry's name, or nothing where it has no translations. */
+function localeLabelOf(locale) {
+  return locale ? ` (${locale.toUpperCase()})` : '';
+}
+
+/** The start of a page's path in a language: `/fr`, or nothing for the default. */
+function localePrefixOf(locale) {
+  return locale === null || locale === i18nConfig.defaultLocale ? '' : `/${locale}`;
+}
+
+/**
  * Render locale tabs in the editor header
  */
 function renderLocaleTabs() {
   const container = document.getElementById('localeTabs');
 
-  // Hide tabs if i18n disabled or only one locale
-  if (!i18nConfig.enabled || i18nConfig.locales.length <= 1) {
+  // Hide tabs where there are no translations, or only one locale
+  if (localeOf(currentCollection) === null || i18nConfig.locales.length <= 1) {
     container.style.display = 'none';
     return;
   }
@@ -292,7 +333,7 @@ function renderLocaleTabs() {
  * Load which locales exist for an entry
  */
 async function loadEntryLocales(collection, slug) {
-  if (!i18nConfig.enabled) return [];
+  if (localeOf(collection) === null) return [];
 
   try {
     const response = await fetch(collectionApiPath(collection, '/entries-with-locales'));
@@ -311,14 +352,14 @@ async function loadEntryLocales(collection, slug) {
 /**
  * Create a new translation for an existing entry
  */
-async function createTranslation(collection, slug, ctx) {
-  document.getElementById('editorTitle').textContent = `New Translation: ${slug} (${currentLocale.toUpperCase()})`;
+async function createTranslation({ collection, slug, locale, myLoad }) {
+  document.getElementById('editorTitle').textContent = `New Translation: ${slug}${localeLabelOf(locale)}`;
   updateSaveStatus('New translation - unsaved');
 
   try {
     const schemaResponse = await fetch(collectionApiPath(collection));
     const schemaData = await readJson(schemaResponse);
-    if (ctx && ctx.myLoad !== loadSeq) return; // superseded during the schema fetch
+    if (myLoad !== loadSeq) return; // superseded during the schema fetch
 
     if (!schemaData.success) {
       throw new Error('Failed to load collection schema');
@@ -331,16 +372,14 @@ async function createTranslation(collection, slug, ctx) {
       body: '',
       type: contentType,
       schema: schemaData.collection.schema,
-      locale: currentLocale,
+      locale,
     };
 
-    renderEditorForNewEntry(schemaData.collection.schema, contentType, {
-      collection, slug, locale: currentLocale,
-    });
+    renderEditorForNewEntry(schemaData.collection.schema, contentType, { collection, slug, locale });
 
   } catch (error) {
     console.error('Failed to create translation:', error);
-    if (ctx && ctx.myLoad !== loadSeq) return;
+    if (myLoad !== loadSeq) return;
     document.getElementById('editorForm').innerHTML = `
       <p class="text-red-500">Failed to initialize: ${escapeHtml(error.message)}</p>
     `;
@@ -426,9 +465,8 @@ document.getElementById('pageSelector').addEventListener('change', (e) => {
   } else if (value.startsWith('new:')) {
     // Reset dropdown to previous value (don't keep "New..." selected)
     e.target.value = currentCollection && currentSlug ? entryValue(currentCollection, currentSlug) : '';
-    // Open new item modal
     const collectionName = value.slice('new:'.length);
-    openNewItemModal(collectionName);
+    startNewEntry(collectionName);
   } else {
     const entry = splitEntryValue(value);
     if (entry) loadEntry(entry.collection, entry.slug);
@@ -445,6 +483,38 @@ initEntryPicker(document.getElementById('pageSelector'));
 // ============================================
 
 let pendingNewCollection = null;
+
+/**
+ * Whether an entry can be added to a collection here: not where its file
+ * cannot be edited (#85), nor where it holds one entry only and has it (#106).
+ */
+function canAddEntry(collection) {
+  return !collection.uneditable && (!collection.singleton || collection.singleton.canCreate);
+}
+
+/**
+ * Start a new entry of a collection: ask for its name, or, where the schema
+ * fixes the name of the one entry the collection holds, open that entry's form.
+ */
+function startNewEntry(collectionName) {
+  const entryId = allCollections.find(c => c.name === collectionName)?.singleton?.entryId;
+  if (typeof entryId === 'string') {
+    createNewEntry(collectionName, entryId);
+  } else {
+    openNewItemModal(collectionName);
+  }
+}
+
+/**
+ * Show Delete for a saved entry, unless its collection may not lose it, or the
+ * translation open here (#106; the server decides, and refuses the request too).
+ */
+function showDeleteButton(collection, slug) {
+  const singleton = allCollections.find(c => c.name === collection)?.singleton;
+  const kept = singleton?.keep.includes(slug) === true
+    && (singleton.keepLocale === undefined || singleton.keepLocale === localeOf(collection));
+  document.getElementById('deleteEntryBtn').style.display = kept ? 'none' : 'inline-block';
+}
 
 function openNewItemModal(collectionName) {
   pendingNewCollection = collectionName;
@@ -569,6 +639,7 @@ async function createNewEntry(collection, slug) {
   currentSlug = slug;
   isNewEntry = true;
   setLivePagePath(getCurrentPagePath());
+  renderLocaleTabs(); // the entry just left may be of a collection that has them
 
   // Update URL
   const newUrl = entryDashboardPath(collection, slug);
@@ -608,7 +679,7 @@ async function createNewEntry(collection, slug) {
 
     // Render empty editor, bound to this new entry.
     renderEditorForNewEntry(schemaData.collection.schema, contentType, {
-      collection, slug, locale: currentLocale,
+      collection, slug, locale: localeOf(collection),
     });
 
   } catch (error) {
@@ -718,19 +789,15 @@ async function loadEntry(collection, slug, updateUrl = true) {
     renderLocaleTabs();
   }
 
-  const localeLabel = i18nConfig.enabled && currentLocale ? ` (${currentLocale.toUpperCase()})` : '';
-  document.getElementById('editorTitle').textContent = `Editing: ${entryDisplayTitle(collection, slug)}${localeLabel}`;
-  document.getElementById('editorForm').innerHTML = '<p class="placeholder-text">Loading...</p>';
-  document.getElementById('deleteEntryBtn').style.display = 'inline-block';
-
   // The load context threaded through the async render so a stale response bails.
-  const ctx = { collection, slug, locale: currentLocale, myLoad };
+  const ctx = { collection, slug, locale: localeOf(collection), myLoad };
+
+  document.getElementById('editorTitle').textContent = `Editing: ${entryDisplayTitle(collection, slug)}${localeLabelOf(ctx.locale)}`;
+  document.getElementById('editorForm').innerHTML = '<p class="placeholder-text">Loading...</p>';
+  showDeleteButton(collection, slug);
 
   try {
-    // Build URL with locale query param if i18n enabled
-    const apiUrl = entryApiPath(collection, slug, i18nConfig.enabled ? currentLocale : null);
-
-    const response = await fetch(apiUrl);
+    const response = await fetch(entryApiPath(collection, slug, ctx.locale));
     const data = await readJson(response);
 
     // A newer load started while this request was in flight — drop this result
@@ -743,10 +810,10 @@ async function loadEntry(collection, slug, updateUrl = true) {
       if (myLoad !== loadSeq) return; // renderEditor awaited a schema; recheck
       renderBlockSelector(); // Show block selector for component preview
       updatePreview();
-    } else if (response.status === 404 && i18nConfig.enabled) {
+    } else if (response.status === 404 && ctx.locale !== null) {
       // Entry doesn't exist for this locale - show empty form for new translation
       isNewEntry = true;
-      await createTranslation(collection, slug, ctx);
+      await createTranslation(ctx);
     } else {
       // Anything else (e.g. a 404 for a non-existent entry) must not leave the
       // panel stuck on "Loading…" — say what happened.
@@ -826,6 +893,9 @@ function renderVirtualPagePanel(page) {
     const collectionLinks = page.collections.map(collectionName => {
       const collection = allCollections.find(c => c.name === collectionName);
       const label = collectionLabel(collectionName);
+      if (collection?.uneditable) {
+        return `<p class="virtual-page-no-collections">${escapeHtml(label)}: ${escapeHtml(collection.uneditable)}</p>`;
+      }
       const entryCount = collection?.entries?.length || 0;
 
       return `
@@ -885,7 +955,7 @@ function renderVirtualPagePanel(page) {
  */
 function navigateToCollection(collectionName) {
   const collection = allCollections.find(c => c.name === collectionName);
-  if (!collection) return;
+  if (!collection || collection.uneditable) return;
 
   isVirtualPage = false;
 
@@ -896,8 +966,8 @@ function navigateToCollection(collectionName) {
     syncEntryPickerLabel(document.getElementById('pageSelector'));
     loadEntry(collectionName, firstEntry);
   } else {
-    // No entries - open new entry modal
-    openNewItemModal(collectionName);
+    // No entries - start a new one
+    startNewEntry(collectionName);
   }
 }
 
@@ -971,6 +1041,18 @@ async function renderEditor(entryData, ctx) {
   const schemaResponse = await fetch(collectionApiPath(ctx.collection));
   const schemaData = await readJson(schemaResponse);
   if (ctx.myLoad !== loadSeq) return; // superseded during the schema fetch
+
+  // No form can hold this entry, so there is none, and no saver: nothing
+  // (Ctrl+S, autosave, leaving the page) can write over it.
+  if (!formHoldsEntry(schemaData.collection.schema, entryData.data)) {
+    editorForm.innerHTML = `
+      <div class="form-group">
+        <p>This entry cannot be edited here, because its content is not in a shape the form can show. Edit its file directly.</p>
+        <textarea class="form-input" rows="12" readonly aria-label="The entry as stored">${textareaContent(JSON.stringify(entryData.data, null, 2))}</textarea>
+      </div>
+    `;
+    return;
+  }
 
   // Generate form from schema (title/description will be in an SEO block)
   const formHtml = generateForm(schemaData.collection.schema, entryData.data);
@@ -1056,14 +1138,6 @@ async function renderEditor(entryData, ctx) {
 function setupReferencePickers(form, onChangeCallback) {
   // Load preview data for all reference items on the page
   loadReferenceItemPreviews(form);
-
-  // Reload previews after drag-drop reordering
-  form.addEventListener('reference-reorder', (e) => {
-    const referenceField = e.target.closest('.reference-field');
-    if (referenceField) {
-      loadReferenceFieldPreviews(referenceField);
-    }
-  });
 
   form.addEventListener('click', (e) => {
     // Add reference item button
@@ -1276,14 +1350,7 @@ function reindexReferenceItems(referenceField) {
 
 // Collapse all blocks by default
 function collapseAllBlocks() {
-  const blocks = document.querySelectorAll('.block-item');
-  blocks.forEach(block => {
-    block.classList.add('collapsed');
-    const toggleBtn = block.querySelector('.toggle-block');
-    if (toggleBtn) {
-      toggleBtn.textContent = '+';
-    }
-  });
+  collapseBlocks(document);
 }
 
 // Setup block focus - clicking a block header scrolls to it in the preview
@@ -1501,9 +1568,9 @@ function makeSaver(target) {
   const isTargetCurrent = () =>
     currentCollection === target.collection &&
     currentSlug === target.slug &&
-    currentLocale === target.locale;
+    localeOf(currentCollection) === target.locale;
 
-  const entryApiUrl = () => entryApiPath(target.collection, target.slug, i18nConfig.enabled ? target.locale : null);
+  const entryApiUrl = () => entryApiPath(target.collection, target.slug, target.locale);
 
   // A save has its snapshot and has not POSTed yet (it waits on the preview).
   let awaitingPost = false;
@@ -1552,7 +1619,9 @@ function makeSaver(target) {
       if (!result.success) {
         if (isTargetCurrent()) {
           updateSaveStatus('Error');
-          if (!silent) showNotification('Failed to save: ' + result.error, 'error');
+          // A refusal (409) says why, and no retry will change it.
+          if (response.status === 409) showNotification(result.message, 'error');
+          else if (!silent) showNotification('Failed to save: ' + result.error, 'error');
         }
         if (!(now && retryAfterSendNow())) reportOffScreenFailure();
         return;
@@ -1579,23 +1648,21 @@ function makeSaver(target) {
         // preserves the current selection, so this is safe off-screen too).
         await loadPages();
         if (isTargetCurrent()) {
-          const localeLabel = i18nConfig.enabled && currentLocale ? ` (${currentLocale.toUpperCase()})` : '';
           document.getElementById('editorTitle').textContent =
-            `Editing: ${entryDisplayTitle(target.collection, target.slug)}${localeLabel}`;
+            `Editing: ${entryDisplayTitle(target.collection, target.slug)}${localeLabelOf(target.locale)}`;
           // Saved, so it can be deleted (hidden while it was unsaved).
-          document.getElementById('deleteEntryBtn').style.display = 'inline-block';
+          showDeleteButton(target.collection, target.slug);
           document.getElementById('pageSelector').value = entryValue(target.collection, target.slug);
           syncEntryPickerLabel(document.getElementById('pageSelector'));
-          if (i18nConfig.enabled) {
+          if (target.locale !== null) {
             const locales = await loadEntryLocales(target.collection, target.slug);
             if (isTargetCurrent()) { entryLocales = locales; renderLocaleTabs(); }
           }
         }
       } else if (isTargetCurrent()) {
         // Reflect any title change in the header + picker button.
-        const localeLabel = i18nConfig.enabled && currentLocale ? ` (${currentLocale.toUpperCase()})` : '';
         document.getElementById('editorTitle').textContent =
-          `Editing: ${entryDisplayTitle(target.collection, target.slug)}${localeLabel}`;
+          `Editing: ${entryDisplayTitle(target.collection, target.slug)}${localeLabelOf(target.locale)}`;
         syncEntryPickerLabel(document.getElementById('pageSelector'));
       }
 
@@ -1728,13 +1795,12 @@ function previewOrigin() {
 function getPreviewPageUrl() {
   if (!previewUrl) return null;
 
-  const isDefaultLocale = !i18nConfig.enabled || currentLocale === i18nConfig.defaultLocale;
-  const localePrefix = isDefaultLocale ? '' : `/${currentLocale}`;
+  const localePrefix = localePrefixOf(localeOf(currentCollection));
 
   // Pages collection uses direct URL preview
   if (currentCollection === 'pages') {
     if (currentSlug === 'home') {
-      return isDefaultLocale ? `${previewUrl}/` : `${previewUrl}${localePrefix}`;
+      return `${previewUrl}${localePrefix || '/'}`;
     }
     return `${previewUrl}${localePrefix}/${currentSlug}`;
   }
@@ -2069,9 +2135,8 @@ document.getElementById('deleteEntryBtn').addEventListener('click', async () => 
 
   // Snapshot the delete target BEFORE any await, so navigating mid-delete can't
   // redirect the DELETE (or the editor-clearing) to a different entry.
-  const target = { collection: currentCollection, slug: currentSlug, locale: currentLocale };
-  const localeLabel = i18nConfig.enabled && target.locale ? ` (${target.locale.toUpperCase()})` : '';
-  const deleteMessage = i18nConfig.enabled && target.locale
+  const target = { collection: currentCollection, slug: currentSlug, locale: localeOf(currentCollection) };
+  const deleteMessage = target.locale
     ? `Are you sure you want to delete the ${target.locale.toUpperCase()} translation of "${target.slug}"?\n\nThis cannot be undone.`
     : `Are you sure you want to delete "${target.slug}" from ${target.collection}?\n\nThis cannot be undone.`;
 
@@ -2103,13 +2168,13 @@ document.getElementById('deleteEntryBtn').addEventListener('click', async () => 
     // A failed save must not stop the delete (they're independent) — swallow it.
     if (pendingSave) await pendingSave.catch(() => {});
 
-    const apiUrl = entryApiPath(target.collection, target.slug, i18nConfig.enabled ? target.locale : null);
+    const apiUrl = entryApiPath(target.collection, target.slug, target.locale);
 
     const response = await fetch(apiUrl, { method: 'DELETE' });
     const result = await readJson(response);
 
     if (result.success) {
-      showNotification(`Deleted "${target.slug}"${localeLabel}`, 'success');
+      showNotification(`Deleted "${target.slug}"${localeLabelOf(target.locale)}`, 'success');
       await loadPages();
       if (loadSeq !== delGen) return; // user moved on — leave their editor alone
 
@@ -2134,7 +2199,7 @@ document.getElementById('deleteEntryBtn').addEventListener('click', async () => 
       // Update changes badge
       updateChangesBadge();
     } else {
-      showNotification('Failed to delete: ' + result.error, 'error');
+      showNotification(response.status === 409 ? result.message : 'Failed to delete: ' + result.error, 'error');
       // The delete didn't happen — reinstate a working editor (fresh saver)
       // rather than leaving the disabled one stranded.
       if (loadSeq === delGen) loadEntry(target.collection, target.slug, false);
@@ -2274,11 +2339,10 @@ function setLivePagePath(pagePath) {
  * Mirrors getPreviewPageUrl()'s routing, minus the origin.
  */
 function getCurrentPagePath() {
-  const isDefaultLocale = !i18nConfig.enabled || currentLocale === i18nConfig.defaultLocale;
-  const localePrefix = isDefaultLocale ? '' : `/${currentLocale}`;
+  const localePrefix = localePrefixOf(localeOf(currentCollection));
 
   if (currentCollection === 'pages') {
-    if (currentSlug === 'home') return isDefaultLocale ? '/' : localePrefix;
+    if (currentSlug === 'home') return localePrefix || '/';
     return `${localePrefix}/${currentSlug}`;
   }
   const collection = allCollections.find(c => c.name === currentCollection);
@@ -2312,10 +2376,8 @@ function showPublishProblems(refusal) {
   const problems = renderPublishProblems(refusal, {
     onOpenEntry: ({ collection, slug, locale }) => {
       const target = localeToOpen(locale, i18nConfig);
-      if (target && target !== currentLocale) {
-        currentLocale = target;
-        renderLocaleTabs();
-      }
+      // (a file() entry has none: loadEntry reads localeOf).
+      if (target) currentLocale = target;
       loadEntry(collection, slug);
     },
   });
@@ -2469,6 +2531,7 @@ document.getElementById('publishBtn').addEventListener('click', async () => {
     window.dispatchEvent(new CustomEvent('astroadmin:published'));
 
     showPublishResult(result, { pagePath, preHash, liveUrl });
+    showMediaWarnings(result);
   } catch (error) {
     console.error('Publish failed:', error);
     showNotification(failureText('Failed to publish', error), 'error');

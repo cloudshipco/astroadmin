@@ -436,6 +436,8 @@ let
       # themselves (`vite.server.hmr: false`, the doctor's
       # hosted-preview-config check).
       NODE_ENV = "development";
+      # The integration adds this host to vite.server.allowedHosts (#27).
+      PREVIEW_URL = inst.previewUrl;
       CHOKIDAR_USEPOLLING = "1";
       CHOKIDAR_INTERVAL = "300";
     };

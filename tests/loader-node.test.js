@@ -14,6 +14,7 @@ import assert from 'assert';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
+import { createChecker } from './helpers/check.js';
 
 if (process.versions.bun) {
   console.log('⏭  Running under Bun — the Node fallback test is a no-op here.');
@@ -78,17 +79,7 @@ function makeContext() {
   };
 }
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exit(1);
-  }
-}
+const { check, finish } = createChecker();
 
 console.log('\n🧪 Content-layer loader (Node / better-sqlite3)\n' + '='.repeat(40));
 
@@ -114,7 +105,5 @@ await check('data collection has no rendered body', async () => {
   assert.equal(site.rendered, undefined, 'no rendered for data entry');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
 fs.rmSync(dir, { recursive: true, force: true });
-process.exit(0);
+finish();

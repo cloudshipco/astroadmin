@@ -22,6 +22,21 @@
  *   and an external one is untouched;
  * - a /images/ path with no file, and one that differs only in case, each
  *   fail the build with an error naming the content value;
+ * - a `?query` or `#fragment` is not part of the file (#96): a missing file
+ *   with one fails the build by name, an existing one is optimised and the
+ *   suffix is on no /_astro/ URL; the plain <img> of `astro dev` keeps it;
+ * - with the astroadmin() integration (#91), /_astro/ holds no original of
+ *   any public/images file (compared by bytes), rendered or not, while the
+ *   HTML and every optimised file are what the build without it makes, also
+ *   under a `base` and with a crop; a page importing an image itself keeps
+ *   its original, as does one importing a same-named copy from src/; the
+ *   variants' names do not depend on where the build writes (the image
+ *   cache is shared with the publish check's worktree). Two of those builds
+ *   have a `base`, a custom build.assets and an assetsPrefix per extension,
+ *   read-only uploads with the same bytes and names equal but for case, a
+ *   name with a space and non-ASCII letters, and a library-images.js of the
+ *   site's own, whose pictures must be in the build. Every other build
+ *   here runs WITHOUT the integration, which must go on working;
  * - a build with NODE_ENV=test (Astro then sets DEV=true, MODE stays
  *   'production') still keeps AVIF and still fails on a missing path;
  * - in `astro dev`, a <picture> has WebP sources and no AVIF (the build
@@ -70,18 +85,15 @@ import path from 'path';
 import { spawn, spawnSync } from 'child_process';
 import { createRequire } from 'module';
 import net from 'net';
+import { createHash } from 'crypto';
 import sharp from 'sharp';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-cms-image-packed-')));
 const siteDir = path.join(workDir, 'site');
 
-let passed = 0;
-function check(name, fn) {
-  fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
-}
+const { check, finish } = createChecker();
 
 function run(command, args, cwd, envOverrides = {}) {
   const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', ...envOverrides };
@@ -95,11 +107,15 @@ function writeSiteFile(relativePath, content) {
   fs.writeFileSync(fullPath, content);
 }
 
-/** A noisy photo-like image; `seed` colours make every file's bytes distinct. */
+/**
+ * A noisy photo-like image; `seed` colours make every file's bytes distinct.
+ * It carries EXIF, as a camera's file does and an encoded variant does not, so
+ * no variant can have an original's bytes (a PNG re-encode otherwise did).
+ */
 async function photo(width, height, format, [red, green, blue]) {
   const image = sharp({
     create: { width, height, channels: 3, background: { r: red, g: green, b: blue }, noise: { type: 'gaussian', mean: 120, sigma: 40 } },
-  });
+  }).withExif({ IFD0: { Copyright: 'camera metadata' } });
   return format === 'png' ? image.png().toBuffer() : image.jpeg({ quality: 95 }).toBuffer();
 }
 
@@ -344,6 +360,8 @@ try {
       ['a path differing only in case', '/images/Photo.png'],
       // On disk but outside the glob (it skips dotfiles) on any filesystem.
       ['a dotfile the glob skips', '/images/.hidden.png'],
+      ['a missing file with a ?query', '/images/missing.png?v=2'],
+      ['a missing file with a #fragment', '/images/missing.png#top'],
     ]) {
       check(`${name} fails the build, naming the content value${envLabel}`, () => {
         writeSiteFile('src/pages/index.astro', page(`<CmsImage src="${bad}" alt="" sizes="100vw" />`));
@@ -353,6 +371,187 @@ try {
       });
     }
   }
+
+  // --- a suffix on the src (#96) ------------------------------------------
+  writeSiteFile(
+    'src/pages/index.astro',
+    page(
+      [
+        '<CmsImage src="/images/photo.png?v=2" alt="Query" sizes="100vw" />',
+        '<CmsImage src="/images/photo.png#top" alt="Fragment" sizes="100vw" />',
+        '<CmsImage src="/images/logo.svg?v=2" alt="Logo" sizes="40px" />',
+      ].join('\n'),
+    ),
+  );
+  const suffixed = buildSite();
+  assert.strictEqual(suffixed.status, 0, suffixed.output);
+  const suffixedHtml = fs.readFileSync(path.join(siteDir, 'dist', 'index.html'), 'utf8');
+  check('a src with a ?query or #fragment is optimised, and its /_astro/ URLs carry no suffix', () => {
+    const suffixedPictures = suffixedHtml.match(/<picture>.*?<\/picture>/gs) || [];
+    assert.strictEqual(suffixedPictures.length, 2, suffixedHtml);
+    for (const picture of suffixedPictures) {
+      assert.ok(widthsOf(sourceSrcset(picture, 'avif')).length >= 3, picture);
+      assert.ok(!/v=2|#top/.test(picture), picture);
+      for (const [, url] of picture.matchAll(/(\/_astro\/[^\s",]+)/g)) assert.ok(fs.existsSync(path.join(siteDir, 'dist', url)), url);
+    }
+  });
+  check('a plain <img> (SVG) keeps its ?query', () => {
+    assert.ok(/<img src="\/images\/logo.svg\?v=2" alt="Logo"/.test(suffixedHtml), suffixedHtml);
+  });
+
+  // --- the originals stay out of _astro/ (#91) ----------------------------
+  const integrationConfig = (options = '') =>
+    "import { defineConfig } from 'astro/config';\nimport astroadmin from 'astroadmin/integration';\n" +
+    `export default defineConfig({ integrations: [astroadmin()], ${options} });\n`;
+  const PLAIN_CONFIG = "import { defineConfig } from 'astro/config';\nexport default defineConfig({});\n";
+  const filesIn = (directory) =>
+    fs.readdirSync(directory, { recursive: true }).map(String).filter((name) => fs.statSync(path.join(directory, name)).isFile());
+  const libraryOriginals = () => {
+    const directory = path.join(siteDir, 'public/images');
+    return filesIn(directory).filter((name) => /\.(png|jpe?g)$/i.test(name)).map((name) => ({ name, bytes: fs.readFileSync(path.join(directory, name)) }));
+  };
+  /** The files under _astro/ (or the site's build.assets) that are, byte for byte, a file of public/images/. */
+  const shippedOriginals = (assets = '_astro') => {
+    const directory = path.join(siteDir, 'dist', assets);
+    const originals = libraryOriginals();
+    return filesIn(directory).filter((name) => {
+      const bytes = fs.readFileSync(path.join(directory, name));
+      return originals.some((original) => original.bytes.equals(bytes));
+    }).sort();
+  };
+  /** What the last build made: the page without its hashes, and the bytes behind each /_astro/ URL in order. */
+  const builtImages = () => {
+    const builtHtml = fs.readFileSync(path.join(siteDir, 'dist', 'index.html'), 'utf8');
+    const urls = [...builtHtml.matchAll(/\/_astro\/[^\s",]+/g)].map((match) => match[0]);
+    return {
+      page: builtHtml.replace(/(\/_astro\/[\w-]+)\.[\w-]+(\.\w+)/g, '$1$2'),
+      bytes: urls.map((url) => createHash('sha256').update(fs.readFileSync(path.join(siteDir, 'dist', url))).digest('hex')),
+      urls,
+    };
+  };
+
+  writeSiteFile('src/pages/index.astro', goodPage);
+  for (const [label, options] of [['', ''], [' (with a base)', "base: '/blog',"]]) {
+    writeSiteFile('astro.config.mjs', `import { defineConfig } from 'astro/config';\nexport default defineConfig({ ${options} });\n`);
+    const without = buildSite();
+    assert.strictEqual(without.status, 0, without.output);
+    const expected = builtImages();
+    // Control: the comparison sees originals where Astro leaves them.
+    assert.ok(shippedOriginals().some((name) => name.startsWith('legacy.')), `control: without the integration an unrendered original ships: ${shippedOriginals()}`);
+    writeSiteFile('astro.config.mjs', integrationConfig(options));
+    const withIntegration = buildSite();
+    assert.strictEqual(withIntegration.status, 0, withIntegration.output);
+    check(`with the integration, _astro/ holds no original of public/images/, rendered or not${label}`, () => {
+      assert.deepStrictEqual(shippedOriginals(), []);
+      for (const { name } of libraryOriginals()) assert.ok(fs.existsSync(path.join(siteDir, 'dist/images', name)), `public/ is still served: ${name}`);
+    });
+    check(`...and the page and every optimised file are those of the build without it${label}`, () => {
+      const actual = builtImages();
+      assert.ok(actual.urls.length > 40, `the optimised files are there: ${actual.urls.length}`);
+      assert.strictEqual(actual.page, expected.page);
+      assert.deepStrictEqual(actual.bytes, expected.bytes);
+    });
+  }
+
+  // One page for the rest, built twice (into two outDirs), with a `base`, its
+  // own build.assets and an assetsPrefix per extension:
+  // - read-only uploads with the same bytes, their names differing only in
+  //   case, with others between them, so the first's temporary copy is gone
+  //   (or in the way) when the last needs its own;
+  // - a name with a space and non-ASCII letters;
+  // - the site's OWN library-images.js, importing pictures of its own by a
+  //   relative, an aliased and a root path. The plugin once took it for the
+  //   package's, by its name.
+  const twinJpg = await photo(500, 300, 'jpeg', [10, 200, 120]);
+  const pagePictures = { 'Twin one': 'twins/a/Photo.jpg', Flat: 'flat.png', Spaced: 'été 日本.jpg', 'Twin two': 'twins/b/photo.jpg' };
+  writeSiteFile('public/images/été 日本.jpg', await photo(500, 300, 'jpeg', [220, 20, 120]));
+  for (const twin of ['a/Photo.jpg', 'b/photo.jpg']) {
+    writeSiteFile(`public/images/twins/${twin}`, twinJpg);
+    fs.chmodSync(path.join(siteDir, 'public/images/twins', twin), 0o444);
+  }
+  writeSiteFile('tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }));
+  const ownPictures = { relative: '../assets/relative.jpg', alias: '@/assets/alias.jpg', root: '/src/assets/root.jpg' };
+  const ownBytes = {};
+  for (const [index, name] of Object.keys(ownPictures).entries()) {
+    ownBytes[name] = await photo(300, 200, 'jpeg', [60 * index, 90, 30]);
+    writeSiteFile(`src/assets/${name}.jpg`, ownBytes[name]);
+  }
+  writeSiteFile('src/lib/library-images.js', Object.entries(ownPictures).map(([name, source]) => `export { default as ${name} } from '${source}';\n`).join(''));
+  writeSiteFile(
+    'src/pages/index.astro',
+    page(
+      Object.entries(pagePictures).map(([alt, name]) => `<CmsImage src="/images/${name}" alt="${alt}" sizes="100vw" />`).join('\n') +
+        Object.keys(ownPictures).map((name) => `\n<img src={own.${name}.src} alt="${name}" />`).join(''),
+    ).replace('---\n<html>', "import * as own from '../lib/library-images.js';\n---\n<html>"),
+  );
+  const servedElsewhere =
+    "base: '/blog', build: { assets: 'static/x', assetsPrefix: { png: 'https://png.example.com', fallback: 'https://cdn.example.com' } },";
+  writeSiteFile('astro.config.mjs', integrationConfig(`outDir: './elsewhere/dist', ${servedElsewhere}`));
+  const elsewhere = buildSite();
+  assert.strictEqual(elsewhere.status, 0, elsewhere.output);
+  const elsewhereNames = filesIn(path.join(siteDir, 'elsewhere/dist/static/x')).sort();
+  writeSiteFile('astro.config.mjs', integrationConfig(servedElsewhere));
+  const prefixed = buildSite();
+  assert.strictEqual(prefixed.status, 0, prefixed.output);
+  const prefixedHtml = fs.readFileSync(path.join(siteDir, 'dist', 'index.html'), 'utf8');
+  /** The bytes a URL of that page names, asserting its prefix: Astro picks a variant's by its ORIGINAL's extension. */
+  const prefixedFile = (url) => {
+    const { origin, pathname } = new URL(url);
+    assert.strictEqual(origin, pathname.includes('/flat.') ? 'https://png.example.com' : 'https://cdn.example.com', url);
+    assert.ok(pathname.startsWith('/static/x/'), url);
+    return fs.readFileSync(path.join(siteDir, 'dist', decodeURIComponent(pathname)));
+  };
+  check('a variant is named the same wherever the build writes, so the image cache still hits', () => {
+    assert.ok(elsewhereNames.length >= 5, `variants: ${elsewhereNames}`);
+    assert.deepStrictEqual(filesIn(path.join(siteDir, 'dist/static/x')).sort(), elsewhereNames);
+  });
+  check('with build.assets and an assetsPrefix per extension, every optimised file is where its URL says', () => {
+    const prefixedPictures = prefixedHtml.match(/<picture>.*?<\/picture>/gs) || [];
+    assert.strictEqual(prefixedPictures.length, Object.keys(pagePictures).length, prefixedHtml);
+    for (const picture of prefixedPictures) {
+      const urls = [...picture.matchAll(/ src(?:set)?="([^"]+)"/g)].flatMap(([, value]) => value.split(', ').map((candidate) => candidate.split(' ')[0]));
+      assert.ok(urls.length >= 5, picture);
+      for (const url of urls) assert.ok(prefixedFile(url).length > 0, url);
+    }
+    // One set per source file: names equal but for case would be one file on some disks.
+    assert.strictEqual(new Set(elsewhereNames.map((name) => name.toLowerCase())).size, elsewhereNames.length, `${elsewhereNames}`);
+  });
+  check("a site's own library-images.js keeps its pictures, and no upload's original ships", () => {
+    for (const [name, bytes] of Object.entries(ownBytes)) {
+      const url = prefixedHtml.match(new RegExp(`<img src="([^"]+)" alt="${name}"`))?.[1];
+      assert.ok(url && prefixedFile(url).equals(bytes), `${name}: ${url}`);
+    }
+    assert.deepStrictEqual(shippedOriginals('static/x'), []);
+  });
+  for (const added of ['elsewhere', 'public/images/twins', 'public/images/été 日本.jpg', 'src/assets', 'src/lib', 'tsconfig.json']) {
+    fs.rmSync(path.join(siteDir, added), { recursive: true });
+  }
+  writeSiteFile('astro.config.mjs', integrationConfig());
+
+  // A page's own import keeps its original: of the library file itself, and
+  // of a copy with the same name and bytes (what the admin's image() picker
+  // makes of an upload), which Vite would emit under one shared name.
+  writeSiteFile('src/assets/photo.png', photoPng);
+  writeSiteFile(
+    'src/pages/index.astro',
+    page(
+      '<CmsImage src="/images/low.png" alt="Low" sizes="100vw" />\n<CmsImage src="/images/photo.png" alt="Photo" sizes="100vw" />\n' +
+        '<img src={ownLow.src} alt="Own low" /><img src={ownCopy.src} alt="Own copy" />',
+    ).replace('---\n<html>', "import ownLow from '/public/images/low.png';\nimport ownCopy from '../assets/photo.png';\n---\n<html>"),
+  );
+  const ownImports = buildSite();
+  assert.strictEqual(ownImports.status, 0, ownImports.output);
+  check('an image the page imports itself keeps its original, beside the optimised files', () => {
+    const ownHtml = fs.readFileSync(path.join(siteDir, 'dist', 'index.html'), 'utf8');
+    assert.strictEqual((ownHtml.match(/<picture>/g) || []).length, 2, ownHtml);
+    for (const [alt, bytes] of [['Own low', lowPng], ['Own copy', photoPng]]) {
+      const url = ownHtml.match(new RegExp(`<img src="([^"]+)" alt="${alt}"`))?.[1];
+      assert.ok(url && fs.readFileSync(path.join(siteDir, 'dist', url)).equals(bytes), `${alt}: ${url}`);
+    }
+    assert.strictEqual(shippedOriginals().length, 2, `only those two: ${shippedOriginals()}`);
+  });
+  fs.rmSync(path.join(siteDir, 'src/assets'), { recursive: true });
+  writeSiteFile('astro.config.mjs', PLAIN_CONFIG);
   writeSiteFile('src/pages/index.astro', goodPage);
 
   // --- a build under a non-production NODE_ENV keeps AVIF -----------------
@@ -530,6 +729,26 @@ try {
     assert.deepStrictEqual([croppedFallbackSize.width, croppedFallbackSize.height], [600, 400]);
   });
 
+  // The same crop with the integration on, which serves the original to the
+  // image step its own way (#91).
+  const originalsWithout = shippedOriginals();
+  assert.ok(originalsWithout.length > 0, 'control: without the integration originals ship');
+  writeSiteFile('astro.config.mjs', integrationConfig("image: { service: { entrypoint: 'astroadmin/image-service' } }"));
+  const croppedIntegrated = buildSite();
+  assert.strictEqual(croppedIntegrated.status, 0, croppedIntegrated.output);
+  const integratedHtml = fs.readFileSync(path.join(siteDir, 'dist', 'focal', 'index.html'), 'utf8');
+  const integratedPicture = (integratedHtml.match(/<picture>.*?<\/picture>/gs) || []).find((picture) => picture.includes('alt="Photo"'));
+  const integratedQualities = [
+    await encodedAt(variantAt(integratedPicture, 'avif', 400), croppedPng, { width: 400, height: 267 }, 'avif', [50, 80]),
+    await encodedAt(variantAt(integratedPicture, 'webp', 400), croppedPng, { width: 400, height: 267 }, 'webp', [50, 80]),
+    await encodedAt(fallbackOf(integratedPicture), croppedPng, { width: 600, height: 400 }, 'jpeg', [50, 80]),
+  ];
+  check('with the integration, the crop and the point are the same, byte for byte, and no original ships', () => {
+    assert.deepStrictEqual(integratedQualities, [80, 80, 80]);
+    assert.strictEqual(styleOf(imgOf(integratedPicture, 'Photo')), 'width: 100%; object-position: 70% 15%');
+    assert.deepStrictEqual(shippedOriginals(), []);
+  });
+
   // The same service by another spelling: Astro takes a string or URL for
   // the entrypoint, so a site may name a local file that re-exports it, by
   // absolute path. CmsImage must recognise the LOADED service (its own
@@ -615,7 +834,10 @@ try {
     });
     writeSiteFile(
       'src/pages/dev.astro',
-      page(`<CmsImage src="/images/${lateName}" alt="Late" sizes="100vw" class="late" data-aa-field="late" />`),
+      page(
+        `<CmsImage src="/images/${lateName}" alt="Late" sizes="100vw" class="late" data-aa-field="late" />\n` +
+          `<CmsImage src="/images/${lateName}?v=2" alt="Suffixed" sizes="100vw" />`,
+      ),
     );
     writeSiteFile('src/pages/malformed.astro', page('<CmsImage src="/images/bad%E0%A4%A.jpg" alt="" sizes="100vw" />'));
     const devCwd = fromParent ? workDir : siteDir;
@@ -673,6 +895,8 @@ try {
         assert.ok(img[0].includes(`src="/images/${lateName}"`), img[0]);
         assert.ok(img[0].includes('data-cms-image="dev-original"'), img[0]);
         assert.ok(img[0].includes('data-aa-field="late"') && img[0].includes('late'), img[0]);
+        const suffixedImg = imgOf(lateHtml, 'Suffixed');
+        assert.ok(suffixedImg.includes(`src="/images/${lateName}?v=2"`) && suffixedImg.includes('data-cms-image="dev-original"'), suffixedImg);
       });
       // A focal point written to .metadata.json after the server started
       // reaches the next render (the reader re-reads on a changed mtime or
@@ -730,8 +954,7 @@ try {
   await devChecks(' (NODE_ENV=production)', { NODE_ENV: 'production' }, 'late-prod.png');
   await devChecks(' (run from the parent directory with --root)', {}, 'late-root.png', { fromParent: true });
   await devChecks(' (no crop service)', {}, 'late-noservice.png', { cropService: false });
-
-  console.log(`\ncms-image-packed: ${passed} passed`);
 } finally {
   fs.rmSync(workDir, { recursive: true, force: true });
 }
+finish();

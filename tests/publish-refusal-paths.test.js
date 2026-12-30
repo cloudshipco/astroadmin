@@ -28,6 +28,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-refusal-paths-')));
@@ -80,6 +81,9 @@ const { publishHandler, publishFailureMessage, checkRefusalBody } = await import
 const { checkHeadWithAstro } = await import('../server/utils/astro-check.js');
 const { getConfig } = await import('../server/config.js');
 
+// Made before the capture below, so its lines are printed, not captured.
+const { check, finish } = createChecker();
+
 // The server log: what the app writes, kept for the positive controls.
 const serverLog = [];
 for (const level of ['log', 'warn', 'error']) {
@@ -92,18 +96,6 @@ function assertLogged(mark, ...fragments) {
   const logged = serverLog.slice(mark).join('\n');
   for (const fragment of fragments) {
     assert.ok(logged.includes(fragment), `positive control: the server log has the original (${fragment}); it has:\n${logged.slice(0, 2000)}`);
-  }
-}
-
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    report(`✅ ${name}`);
-  } catch (error) {
-    report(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
   }
 }
 
@@ -229,12 +221,9 @@ try {
     const message = publishFailureMessage(new Error("fatal: Unable to create '/srv/git store/repo.git/index.lock': File exists."));
     assert.equal(message, 'Publishing failed; see the server log.');
   });
-
-  report('='.repeat(40));
-  report(`\n📊 ${passed} checks passed.\n`);
 } finally {
   // `git worktree prune` removes the (empty) folder itself.
   if (fs.existsSync(worktreesDir)) fs.chmodSync(worktreesDir, 0o755);
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-process.exit(process.exitCode || 0);
+finish();

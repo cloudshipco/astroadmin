@@ -16,9 +16,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { parseAstroSchemas } from '../server/utils/schema-parser.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-parser-'));
+
+const { check, finish } = createChecker();
 
 try {
   // Symlink node_modules so the bundler resolves the project's zod.
@@ -71,13 +74,6 @@ export const collections = { pages, team, testimonials, landing };
   );
 
   const schemas = await parseAstroSchemas(tmpRoot);
-
-  let passed = 0;
-  function check(name, fn) {
-    fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  }
 
   console.log('\n🧪 Schema parser (db loader)\n' + '='.repeat(40));
 
@@ -134,10 +130,7 @@ export const collections = { pages, team, testimonials, landing };
     assert.equal(properties.stringDay.format, 'date', 'control: z.string().date() has a date format');
     assert.equal(properties.stringDay['x-astroadmin-date'], undefined, 'z.string().date()');
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
-  // No process.exit here — it would skip the finally cleanup.
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

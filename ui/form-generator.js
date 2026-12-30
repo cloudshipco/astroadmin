@@ -37,7 +37,7 @@ function jsonAttr(value) {
 export function generateForm(schema, data = {}) {
   // Handle top-level array schemas (e.g., z.array(z.object({...})))
   // These are collections where the entire file is an array of items
-  if (schema.type === 'array' && schema.items) {
+  if (isTopLevelList(schema)) {
     return generateTopLevelArrayForm(schema, data);
   }
 
@@ -136,6 +136,39 @@ function carriedOverAlts(properties, data) {
   return carried;
 }
 
+/** The keys an image picker's own alt box can be stored under, the first the one it creates. */
+const builtinAltKeys = (name) => [`${name}Alt`, `${name}_alt`];
+
+/**
+ * The key an image picker's own alt box shows and saves: the one that holds
+ * text, else one that is stored empty. Saved under the other name, the text
+ * would never reach the site's template, which reads the key the entry has.
+ */
+function builtinAltKey(name, data) {
+  const keys = builtinAltKeys(name);
+  return keys.find((key) => data?.[key]) ?? keys.find((key) => Object.hasOwn(data ?? {}, key)) ?? keys[0];
+}
+
+/**
+ * The stored alt keys that go with an alt the editor CLEARED: with the box
+ * empty, one of them would be shown in it on the next open. While the image
+ * has its alt text they are stored keys like any other the form does not show.
+ * @param {object} properties - the schema of the object holding the images
+ * @param {object} stored - that object as stored
+ * @param {object} data - as read from the form
+ * @param {Set<string>} rendered - its keys with a control (renderedKeys)
+ */
+function clearedAltKeys(properties, stored, data, rendered) {
+  const carried = carriedOverAlts(properties, stored);
+  return new Set(Object.entries(properties)
+    .filter(([name, schema]) => isImageField(name, unwrapNullable(schema || {})))
+    .flatMap(([name]) => {
+      const altKey = findAltProperty(name, properties) ?? builtinAltKey(name, stored);
+      const cleared = rendered.has(altKey) && (stored[altKey] || carried.has(altKey)) && !data[altKey];
+      return cleared ? builtinAltKeys(name) : [];
+    }));
+}
+
 /**
  * The key a top-level list is rendered and bound under. A form's controls are
  * named by path from an object, so a list whose items are edited inline (see
@@ -144,6 +177,23 @@ function carriedOverAlts(properties, data) {
  * the same way, so its paths find the stored items.
  */
 export const TOP_LEVEL_LIST_KEY = 'items';
+
+/** Whether a collection's entries are lists: its whole schema is a list of something. */
+function isTopLevelList(schema) {
+  return schema?.type === 'array' && Boolean(schema.items);
+}
+
+/**
+ * Whether a stored entry is of the kind its form saves: a list for a list
+ * schema, an object with keys for any other. The form of a string, or of a
+ * list no schema describes, has nothing of the entry in it, and saving it
+ * would write `{}` or `{"items": []}` over the entry.
+ * @param {object} schema - the collection's JSON Schema
+ * @param {*} data - the entry as stored
+ */
+export function formHoldsEntry(schema, data) {
+  return isTopLevelList(schema) ? Array.isArray(data) : isObject(data);
+}
 
 /**
  * Whether a top-level list is edited inline, as the same list would be as a
@@ -154,7 +204,7 @@ export const TOP_LEVEL_LIST_KEY = 'items';
  * @param {object} schema - the collection's JSON Schema
  */
 function isInlineTopLevelList(schema) {
-  if (schema?.type !== 'array' || !schema.items) return false;
+  if (!isTopLevelList(schema)) return false;
   return unwrapNullable(schema.items).type !== 'object';
 }
 
@@ -295,11 +345,14 @@ function isNumericType(type) {
 }
 
 /**
- * Whether a field is a nullable number (`type: ['number', 'null']`, or the
- * anyOf shape): its empty box means null, or nothing, but never ''.
+ * Whether an empty control of this field means null, or nothing, but never '':
+ * a nullable number (`type: ['number', 'null']`, or the anyOf shape), boolean
+ * or string enum, none of which accepts ''.
  */
-function isNullableNumber(schema) {
-  return Boolean(schema) && isNullableSchema(schema) && isNumericType(unwrapNullable(schema).type);
+function isNullableWithoutBlank(schema) {
+  if (!schema || !isNullableSchema(schema)) return false;
+  const inner = unwrapNullable(schema);
+  return isNumericType(inner.type) || inner.type === 'boolean' || (Array.isArray(inner.enum) && !inner.enum.includes(''));
 }
 
 /**
@@ -487,7 +540,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        ${nullableBooleanSelect(fullPath, value, `id="${id}" class="form-input"`)}
+        ${nullableBooleanSelect(fullPath, value === undefined ? schema.default : value, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -500,7 +553,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
             type="checkbox"
             name="${fullPath}"
             id="${id}"
-            ${value ? 'checked' : ''}
+            ${(value === undefined ? schema.default : value) ? 'checked' : ''}
           >
           <span>${getFieldLabel(name, schema)}</span>
         </label>
@@ -517,7 +570,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        ${literalSelect(fullPath, choices, value, `id="${id}" class="form-input"`)}
+        ${literalSelect(fullPath, choices, value === undefined ? schema.default : value, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -545,15 +598,24 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     `;
   }
 
-  // Handle enum/select
+  // Handle enum/select. As in literalSelect: with no value the schema's
+  // default is shown, else "Choose..." (an empty option, read as absent), and a
+  // stored value that is not a choice is its own option. Showing the first
+  // choice instead saved a value nobody chose (#99). An enum with '' among
+  // its choices needs no "Choose...": that blank choice is what it starts on.
   if (schema.enum) {
+    const shown = displayText(value === undefined ? schema.default : value);
+    const options = schema.enum.map((choice) => ({ value: choice, label: formatLabel(choice) }));
+    if (shown !== '' && !schema.enum.includes(shown)) options.unshift({ value: shown, label: shown });
+    const unchosen = !nullable && shown === '' && !schema.enum.includes('');
+    if (nullable) options.unshift({ value: '', label: 'Not set' });
+    else if (unchosen) options.unshift({ value: '', label: 'Choose...' });
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes}>
-          ${nullable ? `<option value="" ${value === null || value === undefined ? 'selected' : ''}>Not set</option>` : ''}
-          ${schema.enum.map(opt => `
-            <option value="${escapeHtml(opt)}" ${value === opt ? 'selected' : ''}>${escapeHtml(formatLabel(opt))}</option>
+        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes} ${unchosen ? 'data-choose' : ''}>
+          ${options.map((option) => `
+            <option value="${escapeHtml(option.value)}" ${shown === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>
           `).join('')}
         </select>
       </div>
@@ -565,7 +627,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
   // one, so `videoImage` and `videoSrc` stay images. No alt input: a
   // background video is decorative, and anything it says belongs in text.
   if (isVideoField(name, schema)) {
-    return generateImageField(name, schema, value, fullPath, id, '', true, pickerVariant, nullableAttributes, 'video');
+    return generateImageField(name, schema, value, fullPath, id, null, pickerVariant, nullableAttributes, 'video');
   }
 
   // Check if this is an image field
@@ -575,8 +637,9 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     // built-in one has to stand down — two inputs sharing a name means whichever
     // renders last silently wins.
     const explicitAlt = findAltProperty(name, siblingProps);
-    const altValue = siblingData[`${name}Alt`] || siblingData[`${name}_alt`] || '';
-    return generateImageField(name, schema, value, fullPath, id, altValue, Boolean(explicitAlt), pickerVariant, nullableAttributes);
+    const altKey = builtinAltKey(name, siblingData);
+    const altInput = explicitAlt ? null : { name: path ? `${path}.${altKey}` : altKey, value: siblingData[altKey] || '' };
+    return generateImageField(name, schema, value, fullPath, id, altInput, pickerVariant, nullableAttributes);
   }
 
   // Check if this is a color field
@@ -783,6 +846,12 @@ function literalChoices(schema) {
   return choices;
 }
 
+/** Whether a field is a select over fixed choices: a string enum or a union of literals. */
+function hasFixedChoices(schema) {
+  const inner = unwrapNullable(schema);
+  return literalChoices(inner) !== null || (Array.isArray(inner.enum) && !inner.enum.includes(''));
+}
+
 /** Whether two JSON values are the same value. */
 function sameJsonValue(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -795,8 +864,8 @@ function sameJsonValue(a, b) {
  * first. A stored value that is not a choice is shown as its own option, so
  * the select shows what is stored rather than the first choice. With no
  * value (a new entry, block or item), "Choose..." is selected, an empty
- * option read as nothing chosen: the first literal would be a value nobody
- * chose.
+ * option read as nothing chosen (`data-choose`, as on a string enum's
+ * select): the first literal would be a value nobody chose.
  * @param {string} fullPath - the control's name
  * @param {Array<*>} choices - see literalChoices
  * @param {*} value - the stored value
@@ -810,14 +879,15 @@ function literalSelect(fullPath, choices, value, attributes) {
     return String(choice);
   };
   const known = ordered.some((choice) => sameJsonValue(choice, value));
+  const unchosen = !known && (value === undefined || value === null);
   let stored = '';
-  if (value !== undefined && value !== null && !known) {
-    stored = `<option value="${jsonAttr(value)}" selected>${escapeHtml(displayText(value))}</option>`;
-  } else if (!known) {
+  if (unchosen) {
     stored = '<option value="" selected>Choose...</option>';
+  } else if (!known) {
+    stored = `<option value="${jsonAttr(value)}" selected>${escapeHtml(displayText(value))}</option>`;
   }
   return `
-        <select name="${fullPath}" ${attributes} data-value-type="json">
+        <select name="${fullPath}" ${attributes} data-value-type="json" ${unchosen ? 'data-choose' : ''}>
           ${stored}${ordered.map((choice) => `
           <option value="${jsonAttr(choice)}" ${known && sameJsonValue(choice, value) ? 'selected' : ''}>${escapeHtml(label(choice))}</option>`).join('')}
         </select>`;
@@ -1004,10 +1074,12 @@ function generateArrayItem(arrayPath, rawItemSchema, value, index, idPrefix = ''
     return nullableBooleanSelect(path, value, 'class="array-item-input form-input"');
   }
   if (itemSchema?.type === 'boolean') {
+    // An added row has no value yet, so it starts at the schema's default.
+    const checked = value === undefined || value === null ? itemSchema.default === true : value;
     return `
       <label class="checkbox-label array-item-input">
-        <input type="checkbox" name="${path}" ${value ? 'checked' : ''}>
-        <span>${value ? 'True' : 'False'}</span>
+        <input type="checkbox" name="${path}" ${checked ? 'checked' : ''}>
+        <span>${checked ? 'True' : 'False'}</span>
       </label>
     `;
   }
@@ -1262,13 +1334,15 @@ const PICKER_KINDS = {
 
 /**
  * Generate an image (or video) picker field
+ * @param {?{name: string, value: string}} [altInput] - the picker's own alt box,
+ *   or null for none (the schema declares the image's alt, or it is a video)
  * @param {string} [variant] - Size variant: 'thumb', 'compact', or '' for full size.
  *   The picker owns its own sizes; a container never reaches in to override them.
  * @param {'image'|'video'} [kind] - a video picker is marked `data-video`
  *   (field-widgets.js opens a library of videos) and previewed by a muted
  *   <video> showing its first frame
  */
-function generateImageField(name, schema, value, fullPath, id, altValue = '', hideBuiltinAlt = false, variant = '', nullableAttributes = '', kind = 'image') {
+function generateImageField(name, schema, value, fullPath, id, altInput = null, variant = '', nullableAttributes = '', kind = 'image') {
   const { icon, noun } = PICKER_KINDS[kind];
   // Only show the image preview for a value that is actually an image path.
   // A non-path value (e.g. a `placeholder:banner` marker a site uses to render
@@ -1288,14 +1362,13 @@ function generateImageField(name, schema, value, fullPath, id, altValue = '', hi
   const label = schema.label ? getFieldLabel(name, schema) : (fieldInfo.label || getFieldLabel(name, schema));
   const helpHtml = fieldInfo.help ? `<span class="form-help">${fieldInfo.help}</span>` : '';
 
-  // Only show built-in alt field if not hidden (e.g., parent object doesn't have its own alt field)
-  const altFieldHtml = hideBuiltinAlt ? '' : `
+  const altFieldHtml = altInput === null ? '' : `
         <input
           type="text"
           class="form-input image-picker-alt"
           style="margin-top: 0.5rem;"
-          name="${fullPath}Alt"
-          value="${escapeHtml(altValue || '')}"
+          name="${altInput.name}"
+          value="${escapeHtml(altInput.value)}"
           placeholder="Alt text for accessibility"
           data-alt-input
         >`;
@@ -1665,7 +1738,10 @@ export function extractFormData(formElement, schema) {
   // A top-level list of non-objects is read as the one field it is drawn as,
   // by the same rules as any field (untouched items as stored).
   if (isInlineTopLevelList(schema)) {
-    return extractValues(formElement, topLevelListWrapper(schema)).data[TOP_LEVEL_LIST_KEY] ?? [];
+    const { data, blanks } = extractValues(formElement, topLevelListWrapper(schema));
+    const list = data[TOP_LEVEL_LIST_KEY] ?? [];
+    // Named from the list itself, as the entry is saved: `[0].blocks[1].note`.
+    return withBlanks(list, blanks.map((blank) => blank.slice(TOP_LEVEL_LIST_KEY.length)));
   }
 
   // Check for top-level array schema
@@ -1682,7 +1758,7 @@ export function extractFormData(formElement, schema) {
       return cloneValue(storedList);
     }
     try {
-      return JSON.parse(topLevelArrayInput.value || '[]');
+      return withBlanks(JSON.parse(topLevelArrayInput.value || '[]'), cardBlankPaths(topLevelArrayInput, ''));
     } catch (e) {
       console.error('Failed to parse top-level array:', e);
       return [];
@@ -1690,12 +1766,123 @@ export function extractFormData(formElement, schema) {
   }
 
   const { data, blanks } = extractValues(formElement, schema);
-  if (blanks.length > 0) blankOptionalCandidates.set(data, blanks);
-  return data;
+  return withBlanks(data, blanks);
+}
+
+/**
+ * Add the stored keys the form shows nothing for (#66), in every object read
+ * from the DOM: the entry or item itself, a nested object, a block, a list
+ * row. A loose schema's extra keys, a `$schema`: the editor never saw them, so
+ * a save must not drop them. (An unchanged container is stored whole, and a
+ * card's own item editor does this for it.) A container is followed by its
+ * element, so a moved row keeps its own keys and a deleted one takes them along.
+ *
+ * A rendered key the read left out was left out on purpose: by cleanup (an
+ * emptied optional), by the read itself (an empty number box, #61) or as
+ * absent when stored. A schema that allows no other keys refuses them, so
+ * there they are dropped.
+ * @param {HTMLElement} container
+ * @param {object} data - what was read (keys are added in place)
+ * @param {object} schema - the object schema the container renders
+ * @returns {Map<object, Set<string>>} each object given keys back, and which:
+ *   stored values, so not cleanEmptyValues' to clean
+ */
+function keepUnrendered(container, data, schema) {
+  const kept = new Map();
+  const binding = boundContainers.get(container);
+  if (!binding) return kept;
+  const objects = [{ element: container, path: '', storedPath: '' }];
+  for (const [element, { path: storedPath }] of binding.containers) {
+    const path = container.contains(element) ? containerPath(element) : null;
+    if (path !== null) objects.push({ element, path, storedPath });
+  }
+  for (const { element, path, storedPath } of objects) {
+    const stored = getNestedValue(binding.original, storedPath);
+    const read = getNestedValue(data, path);
+    if (!isObject(stored) || !isObject(read)) continue;
+    // Another type of block: what it stored belongs to the old one.
+    if (element.matches('.block-item') && stored.type !== read.type) continue;
+    const objectSchema = schemaAtPath(schema, data, path);
+    if (objectSchema?.additionalProperties === false) continue;
+    const rendered = renderedKeys(element, path, storedPath);
+    const clearedAlts = clearedAltKeys(objectSchema?.properties || {}, stored, read, rendered);
+    const keys = Object.keys(stored).filter((key) => !rendered.has(key) && !clearedAlts.has(key) && !Object.hasOwn(read, key));
+    for (const key of keys) defineOwn(read, key, cloneValue(stored[key]));
+    if (keys.length > 0) kept.set(read, new Set(keys));
+  }
+  return kept;
+}
+
+/** Whether a value is an object with keys of its own, not a list. */
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * The schema of the value at a path of `data`: a block's is the one of its
+ * type. Undefined where the schema does not say.
+ */
+function schemaAtPath(schema, data, path) {
+  let node = unwrapNullable(schema);
+  let value = data;
+  for (const segment of pathSegments(path)) {
+    value = value?.[segment];
+    const child = typeof segment === 'number' ? node?.blockTypes?.[value?.type] ?? node?.items : node?.properties?.[segment];
+    node = child && unwrapNullable(child);
+  }
+  return node;
 }
 
 /** @type {WeakMap<object, string[]>} see blankOptionalPaths */
 const blankOptionalCandidates = new WeakMap();
+
+/** A value read from a form, with its block "" recorded for blankOptionalPaths. */
+function withBlanks(value, blanks) {
+  if (blanks.length > 0) blankOptionalCandidates.set(value, blanks);
+  return value;
+}
+
+/**
+ * The blankOptionalPaths of each item of a card list, in the order of the
+ * items its JSON input holds. An item is only JSON there, so what its editor
+ * read from the DOM, as opposed to what was stored, is kept beside it (#100).
+ * @type {WeakMap<HTMLInputElement, string[][]>}
+ */
+const cardBlanks = new WeakMap();
+
+/** The items a card list's JSON input holds, each with its blankOptionalPaths. */
+function readCards(input) {
+  const blanks = cardBlanks.get(input) || [];
+  return JSON.parse(input.value || '[]').map((item, index) => withBlanks(item, blanks[index] || []));
+}
+
+/** Store a card list's items back on its input. */
+function storeCards(input, items) {
+  input.value = JSON.stringify(items);
+  cardBlanks.set(input, items.map(blankOptionalPaths));
+}
+
+/** Store a card list's items, and redraw its cards. */
+function writeCards(input, cardsContainer, items) {
+  storeCards(input, items);
+  const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
+  cardsContainer.innerHTML = items.map((item, index) => generateArrayCard(item, index, schema)).join('');
+}
+
+/** A card list's blank paths, from the entry (or item) that holds the list. */
+function cardBlankPaths(input, listPath) {
+  return (cardBlanks.get(input) || []).flatMap((blanks, index) => blanks.map((blank) => `${listPath}[${index}].${blank}`));
+}
+
+/**
+ * The paths among `paths` at or under `fromPath`, as they read once what is
+ * there sits at `toPath`.
+ */
+function pathsUnder(paths, fromPath, toPath) {
+  return paths
+    .filter((path) => path === fromPath || path.startsWith(`${fromPath}.`) || path.startsWith(`${fromPath}[`))
+    .map((path) => toPath + path.slice(fromPath.length));
+}
 
 /**
  * The paths (`blocks[1].caption`) of the "" values in a saved entry that are
@@ -1714,7 +1901,8 @@ export function blankOptionalPaths(data) {
 /**
  * Read a container (the form, or an item editor's form) into the value it
  * saves: changed controls from the DOM, untouched ones as stored
- * (applyOriginalValues), then empty optionals stripped (cleanEmptyValues).
+ * (applyOriginalValues), stored keys it does not render kept (keepUnrendered),
+ * then empty optionals stripped (cleanEmptyValues).
  *
  * Cleanup touches only what the DOM produced. A value put back as stored is
  * never cleaned (a stored '' or [] stays), and neither is an item of a
@@ -1723,9 +1911,8 @@ export function blankOptionalPaths(data) {
  *
  * @param {HTMLElement} container
  * @param {object} schema - the object schema the container renders
- * @returns {{data: object, removed: string[], blanks: string[]}} the value,
- *   the top-level keys cleanup removed, and the block "" it kept at optional
- *   keys (see blankOptionalPaths)
+ * @returns {{data: object, blanks: string[]}} the value, and the block "" it
+ *   kept at optional keys (see blankOptionalPaths)
  */
 function extractValues(container, schema) {
   const data = readFields(container);
@@ -1755,6 +1942,7 @@ function extractValues(container, schema) {
   });
 
   orderLikeForm(container, data, kept);
+  const unrendered = keepUnrendered(container, data, schema);
 
   // A const input the stored value was not put back for carries the schema's
   // value, not the editor's: cleanup writes it only where the key is required.
@@ -1765,10 +1953,14 @@ function extractValues(container, schema) {
 
   // Strip empty optional fields, but keep required ones (see cleanEmptyValues) —
   // walking the schema so this holds at every level, not just the top.
-  const before = Object.keys(data);
   const blanks = [];
-  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks });
-  return { data, removed: before.filter((key) => !(key in data)), blanks };
+  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks, unrendered });
+  if (binding) blanks.push(...binding.restoredBlanks);
+  // The cards' own, recorded by their item editors, unless the list is as stored.
+  container.querySelectorAll('input[data-array-data]').forEach((input) => {
+    if (!binding || !controlUnchanged(binding, input)) blanks.push(...cardBlankPaths(input, input.name));
+  });
+  return { data, blanks };
 }
 
 /** The paths of a list's items (`<path>[i]`), as cleanEmptyValues walks them. */
@@ -1777,47 +1969,52 @@ function finalItemPaths(items, listPath) {
 }
 
 /**
- * What an item editor saves: the item it was opened with, with every field it
- * renders read by the same rule as the main form (extractValues), so the item
- * it hands back is final. An untouched field keeps its stored value, '' and
- * [] included; a field the editor emptied is dropped when the schema makes it
- * optional; a property the schema does not render is kept as it was.
+ * What an item editor saves: its fields read by the same rule as the main
+ * form's (extractValues), in the item's own key order, so the item it hands
+ * back is final. An untouched field keeps its stored value, '' and [] included;
+ * a field the editor emptied is dropped when the schema makes it optional; a
+ * property the schema does not render is kept as it was. The "" it kept inside
+ * blocks are named by blankOptionalPaths, as the form's are.
  * @param {HTMLElement} container - the item editor's form
  * @param {object} item - the item it was opened with
  * @param {object} schema - the item's object schema
  * @returns {object}
  */
 export function extractItem(container, item, schema) {
-  const { data } = extractValues(container, schema);
-  const result = { ...item, ...data };
-  // A rendered field missing from what was read was left out on purpose: by
-  // cleanup (an emptied optional), by the read itself (an empty number box,
-  // #61) or as absent when stored. Merged over the item, it came back as
-  // stored, so clearing a number in the modal saved its old value.
-  for (const key of renderedKeys(container)) {
-    if (!(key in data)) delete result[key];
-  }
-  return result;
+  const { data, blanks } = extractValues(container, schema);
+  const result = {};
+  const itemKeys = Object.keys(item).filter((key) => Object.hasOwn(data, key));
+  for (const key of new Set([...itemKeys, ...Object.keys(data)])) defineOwn(result, key, data[key]);
+  return withBlanks(result, blanks);
 }
 
 /**
- * The top-level keys a container renders a control or container for, and the
- * keys a control was carried over FROM (data-original-path: an old built-in
- * alt key shown in the declared alt's box, see carriedOverAlts). Such a key's
- * text now lives in the control, so the item keeps it only where the control
- * puts it: left as an unrendered property, it was saved beside the declared
- * key, outlived every edit, and came back after the alt was cleared.
+ * The keys of one object (the entry, or the one an element inside it holds)
+ * that have a control or container, and the keys a control was carried over
+ * FROM (data-original-path: an old built-in alt key shown in the declared
+ * alt's box, see carriedOverAlts). Such a key's text now lives in the control,
+ * so it is kept only where the control puts it: left as an unrendered
+ * property, it was saved beside the declared key, outlived every edit, and
+ * came back after the alt was cleared.
+ * @param {HTMLElement} element
+ * @param {string} path - where the object is saved now ('' for the entry)
+ * @param {string} storedPath - where it was rendered from, which is what a
+ *   data-original-path starts with
  */
-function renderedKeys(container) {
+function renderedKeys(element, path, storedPath) {
   const keys = new Set();
-  const add = (path) => {
-    const key = path?.split(/[.[]/)[0];
-    if (key) keys.add(key);
+  const add = (controlPath, objectPath) => {
+    if (!controlPath || (objectPath && !controlPath.startsWith(`${objectPath}.`))) return;
+    const [key] = pathSegments(objectPath ? controlPath.slice(objectPath.length + 1) : controlPath);
+    if (typeof key === 'string') keys.add(key);
   };
-  container.querySelectorAll('[data-original-path]').forEach((element) => add(element.getAttribute('data-original-path')));
-  container.querySelectorAll('[name]').forEach((element) => add(element.getAttribute('name')));
-  container.querySelectorAll('[data-field]').forEach((element) => add(element.dataset.field));
-  container.querySelectorAll('[data-object-field]').forEach((element) => add(element.dataset.objectField));
+  element.querySelectorAll('[data-original-path]').forEach((control) => add(control.getAttribute('data-original-path'), storedPath));
+  element.querySelectorAll('[name]').forEach((control) => {
+    if (control.hasAttribute('data-literal-key')) keys.add(control.getAttribute('name'));
+    else add(control.getAttribute('name'), path);
+  });
+  element.querySelectorAll('[data-field]').forEach((child) => add(child.dataset.field, path));
+  element.querySelectorAll('[data-object-field]').forEach((child) => add(child.dataset.objectField, path));
   return keys;
 }
 
@@ -1867,7 +2064,7 @@ function orderLikeForm(container, data, restored) {
   const order = new Map();
   const note = (segments) => {
     let parent = '';
-    for (const segment of segments) {
+    for (const segment of segments.map(String)) {
       if (!order.has(parent)) order.set(parent, []);
       const keys = order.get(parent);
       if (!keys.includes(segment)) keys.push(segment);
@@ -1877,11 +2074,11 @@ function orderLikeForm(container, data, restored) {
   container.querySelectorAll('[name], [data-field], [data-object-field]').forEach((element) => {
     const name = element.getAttribute('name');
     if (name !== null) {
-      note(element.hasAttribute('data-literal-key') ? [name] : name.split(/\.|\[|\]/).filter(Boolean));
+      note(element.hasAttribute('data-literal-key') ? [name] : pathSegments(name));
       return;
     }
     const path = element.getAttribute('data-field') ?? element.getAttribute('data-object-field');
-    if (path) note(path.split(/\.|\[|\]/).filter(Boolean));
+    if (path) note(pathSegments(path));
   });
 
   const reorder = (value, parent, path) => {
@@ -1952,10 +2149,13 @@ function readFields(container) {
     // string instead would turn a title of "2024" into the number 2024, and a
     // reference id of "123" into an integer.
     let fieldValue = value;
-    if (input?.type === 'number' && value === '' && input.dataset?.nullable === undefined && !key.endsWith(']')) {
+    const emptyMeansAbsent = input?.type === 'number' || input?.dataset?.choose !== undefined;
+    if (emptyMeansAbsent && value === '' && input.dataset?.nullable === undefined && !key.endsWith(']')) {
       // An empty number box has no number to save, and "" fails every
-      // z.number(): the key is left out (#61), inside a block too (its parent
-      // object is still made, so an object holding only it stays). A nullable
+      // z.number(); a select on "Choose..." (a string enum, #99, or
+      // literalSelect) has nothing chosen. The key is left out (#61), inside a
+      // block too (its parent object is still made, so an object holding only
+      // it stays). A nullable
       // one is cleared to null below; an untouched one gets its stored value
       // back (applyOriginalValues). An item of a list keeps its place.
       setNestedValue(data, key, value);
@@ -1965,16 +2165,7 @@ function readFields(container) {
     if (input?.type === 'number') fieldValue = toNumber(value);
     else if (input?.type === 'date' || input?.type === 'datetime-local') fieldValue = dateControlValue(input, value);
     else if (input?.dataset?.valueType === 'boolean' && (value === 'true' || value === 'false')) fieldValue = value === 'true';
-    else if (input?.dataset?.valueType === 'json') {
-      // "Choose..." (see literalSelect): nothing chosen, left out as an empty
-      // number box is. An item of a list keeps its place.
-      if (value === '' && !key.endsWith(']')) {
-        setNestedValue(data, key, value);
-        deleteNestedValue(data, key);
-        continue;
-      }
-      fieldValue = parseJsonChoice(value);
-    }
+    else if (input?.dataset?.valueType === 'json') fieldValue = parseJsonChoice(value);
     setNestedValue(data, key, nullableControlValue(binding, input, fieldValue));
   }
 
@@ -2047,6 +2238,9 @@ function controlEdited(control) {
 function nullableControlValue(binding, control, value) {
   if (!control || control.dataset?.nullable === undefined || value !== '') return value;
   const bound = binding?.controls.get(control);
+  // An empty row added to a list has no key to leave out and is null, never
+  // '', which a nullable number or boolean refuses (#66).
+  if (!bound && control.name.endsWith(']')) return null;
   // With no baseline, a widget's clear button is the record: a hidden input's
   // defaultValue follows its value, and a value chosen then cleared is back
   // where it started (see setWidgetValue).
@@ -2081,6 +2275,10 @@ function nullableControlValue(binding, control, value) {
  *   path it was rendered from (see applyOriginalValues)
  * @property {Set<Element>} structurallyEdited - lists (and card lists' JSON
  *   inputs) whose rows were added, removed or moved since binding
+ * @property {string[]} blanks - the original's blankOptionalPaths: an item an
+ *   item editor read earlier holds "" that are still the site's zod to judge
+ * @property {string[]} restoredBlanks - those among them that the last
+ *   extraction put back, at their current paths
  * @property {?MutationObserver} observer - watches for those row changes
  */
 
@@ -2124,6 +2322,8 @@ export function bindOriginalValues(container, original) {
     containers: new Map(),
     constants: new Map(),
     structurallyEdited: new Set(),
+    blanks: blankOptionalPaths(original),
+    restoredBlanks: [],
     observer: null,
   };
   for (const control of boundControls(container)) {
@@ -2139,6 +2339,14 @@ export function bindOriginalValues(container, original) {
   }
   for (const constant of container.querySelectorAll('input[name][data-schema-const]')) {
     binding.constants.set(constant, constant.getAttribute('data-original-path') ?? constant.name);
+  }
+  // A list of cards inside this item: each card's own share of the blanks.
+  if (binding.blanks.length > 0) {
+    for (const input of container.querySelectorAll('input[data-array-data]')) {
+      const items = JSON.parse(input.value || '[]');
+      cardBlanks.set(input, items.map((_, index) => pathsUnder(binding.blanks, `${input.name}[${index}]`, '')
+        .map((path) => path.replace(/^\./, ''))));
+    }
   }
   // Rows come and go without any control changing value: a row holding only
   // a constant has no bound control, and a row added then removed leaves the
@@ -2210,6 +2418,12 @@ function applyOriginalValues(container, data) {
   const binding = boundContainers.get(container);
   if (!binding) return restored;
   recordStructuralEdits(binding);
+  binding.restoredBlanks = [];
+  const restore = (currentPath, storedPath) => {
+    putStoredValue(data, currentPath, binding.original, storedPath);
+    restored.add(currentPath);
+    binding.restoredBlanks.push(...pathsUnder(binding.blanks, storedPath, currentPath));
+  };
   const settled = [];
   const insideSettled = (element) => settled.some((outer) => outer.contains(element));
 
@@ -2222,16 +2436,14 @@ function applyOriginalValues(container, data) {
     if (!unchanged) continue;
     const currentPath = containerPath(element);
     if (currentPath === null) continue;
-    putStoredValue(data, currentPath, binding.original, bound.path);
-    restored.add(currentPath);
+    restore(currentPath, bound.path);
     settled.push(element);
   }
 
   for (const [control, bound] of binding.controls) {
     if (!container.contains(control) || insideSettled(control)) continue;
     if (!controlUnchanged(binding, control)) continue;
-    putStoredValue(data, controlPath(control), binding.original, bound.path);
-    restored.add(controlPath(control));
+    restore(controlPath(control), bound.path);
   }
 
   // A const input always carries the schema's value, so it never "changes";
@@ -2242,8 +2454,7 @@ function applyOriginalValues(container, data) {
   for (const [constant, storedPath] of binding.constants) {
     if (!container.contains(constant) || insideSettled(constant)) continue;
     if (getNestedValue(binding.original, storedPath) === undefined) continue;
-    putStoredValue(data, constant.name, binding.original, storedPath);
-    restored.add(constant.name);
+    restore(constant.name, storedPath);
   }
   return restored;
 }
@@ -2310,7 +2521,7 @@ function cloneValue(value) {
 
 /** Remove an object key at a dot/bracket path; array slots are left alone. */
 function deleteNestedValue(obj, path) {
-  const keys = path.split(/\.|\[|\]/).filter(Boolean);
+  const keys = pathSegments(path);
   const last = keys.pop();
   let current = obj;
   for (const key of keys) {
@@ -2356,6 +2567,8 @@ function toNumber(value) {
  * @param {?string[]} [extras.blanks] - Collects the path of every "" kept
  *   inside a block at a key the schema proves optional (see
  *   blankOptionalPaths).
+ * @param {?Map<object, Set<string>>} [extras.unrendered] - The stored keys put
+ *   back in an object because the form does not show them (keepUnrendered).
  */
 export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = null, path = '', extras = {}) {
   // A nullable node ({anyOf: [<node>, {type: 'null'}]} or type: [x, 'null'])
@@ -2398,16 +2611,16 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
 
   for (const key of Object.keys(obj)) {
     const keyPath = path ? `${path}.${key}` : key;
-    if (kept?.has(keyPath)) continue;
+    if (kept?.has(keyPath) || extras.unrendered?.get(obj)?.has(key)) continue;
     const value = obj[key];
     const isRequired = required.has(key);
     if (extras.constants?.has(keyPath)) {
       if (schemaKnown && !isRequired) delete obj[key];
       continue;
     }
-    if (value === '' && schemaKnown && isNullableNumber(props[key])) {
-      // An empty nullable number box nobody cleared (a new block, card or
-      // entry; a cleared one is already null): '' fails every number, so it
+    if (value === '' && schemaKnown && isNullableWithoutBlank(props[key])) {
+      // An empty nullable number, boolean or enum nobody cleared (a new block,
+      // card or entry; a cleared one is already null): none accepts '', so it
       // is null where the key is required and left out where it is optional,
       // inside a block too.
       if (isRequired) obj[key] = null;
@@ -2445,7 +2658,7 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
  * Returns undefined when any segment along the way is missing.
  */
 function getNestedValue(obj, path) {
-  const keys = path.split(/\.|\[|\]/).filter(Boolean);
+  const keys = pathSegments(path);
   let current = obj;
   for (const key of keys) {
     if (current === undefined || current === null || typeof current !== 'object') return undefined;
@@ -2455,17 +2668,31 @@ function getNestedValue(obj, path) {
 }
 
 /**
+ * A control's path (`blocks[1].years.2024`) as its segments (['blocks', 1,
+ * 'years', '2024']): a bracketed one is a list index, a number; every other is
+ * an object key, a string, number-like or not. The one place a path is read:
+ * taking any number for an index saved an edited `years.2024` as a list of
+ * 2,024 nulls.
+ * @param {string} path
+ * @returns {Array<string|number>}
+ */
+export function pathSegments(path) {
+  return [...path.matchAll(/\[(\d+)\]|[^.[\]]+/g)]
+    .map((match) => (match[1] !== undefined ? Number(match[1]) : match[0]));
+}
+
+/**
  * Set nested value in object using dot notation and array brackets
  */
 function setNestedValue(obj, path, value) {
-  const keys = path.split(/\.|\[|\]/).filter(Boolean);
+  const keys = pathSegments(path);
   let current = obj;
 
   for (let i = 0; i < keys.length - 1; i++) {
     const key = keys[i];
     const nextKey = keys[i + 1];
 
-    if (!isNaN(nextKey)) {
+    if (typeof nextKey === 'number') {
       // Next key is array index
       if (!Array.isArray(current[key])) {
         current[key] = [];
@@ -2487,8 +2714,8 @@ function setNestedValue(obj, path, value) {
  * Wire up a container of generated fields.
  *
  * Everything here works wherever fields are rendered — the main editor form or
- * the array item modal — so the two can't drift apart. Anything that only makes
- * sense on the main form (blocks, references) lives outside this.
+ * the array item modal — so the two can't drift apart. Block lists are wired
+ * by setupFormHandlers, which both use.
  *
  * @param {HTMLElement} container - Form or modal root
  * @param {Function} [onChange] - Called after any field changes
@@ -2504,12 +2731,18 @@ export function setupFieldHandlers(container, onChange) {
 }
 
 /**
- * Setup event listeners for the main editor form: the shared field handlers,
- * plus the block behaviour that only the form has.
+ * Setup event listeners for a form of fields, the main editor's or an item
+ * editor's: the shared field handlers, plus the block behaviour (a card can
+ * hold a block list too, #100). Each guards itself against a second call.
  */
 export function setupFormHandlers(formElement, onBlockChange) {
   setupFieldHandlers(formElement, onBlockChange);
   setupBlockHandlers(formElement, onBlockChange);
+}
+
+/** Close every block in a container (they are rendered open). */
+export function collapseBlocks(container) {
+  container.querySelectorAll('.block-item').forEach((block) => block.classList.add('collapsed'));
 }
 
 /**
@@ -2624,106 +2857,17 @@ function setupBlockHandlers(formElement, onBlockChange) {
     }
   });
 
-  // Drag and drop for reordering blocks
-  let draggedBlock = null;
-  let dropIndicator = null;
-  let dropTarget = null;
-  let dropPosition = null; // 'before' or 'after'
-
-  // Create drop indicator element
-  function getDropIndicator() {
-    if (!dropIndicator) {
-      dropIndicator = document.createElement('div');
-      dropIndicator.className = 'block-drop-indicator';
-    }
-    return dropIndicator;
-  }
-
-  function removeDropIndicator() {
-    if (dropIndicator && dropIndicator.parentNode) {
-      dropIndicator.parentNode.removeChild(dropIndicator);
-    }
-    dropTarget = null;
-    dropPosition = null;
-  }
-
-  formElement.addEventListener('dragstart', (e) => {
-    const blockItem = e.target.closest('.block-item');
-    if (blockItem) {
-      draggedBlock = blockItem;
-      blockItem.classList.add('dragging');
-      e.dataTransfer.effectAllowed = 'move';
-    }
-  });
-
-  formElement.addEventListener('dragend', (e) => {
-    if (draggedBlock) {
-      draggedBlock.classList.remove('dragging');
-      draggedBlock = null;
-      removeDropIndicator();
-    }
-  });
-
-  formElement.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    const blockItem = e.target.closest('.block-item');
-    const blocksList = e.target.closest('.blocks-list');
-
-    if (!draggedBlock || !blocksList) return;
-
-    e.dataTransfer.dropEffect = 'move';
-    const indicator = getDropIndicator();
-
-    if (blockItem && blockItem !== draggedBlock) {
-      // Determine if cursor is in top or bottom half of block
-      const rect = blockItem.getBoundingClientRect();
-      const midpoint = rect.top + rect.height / 2;
-      const isAbove = e.clientY < midpoint;
-
-      dropTarget = blockItem;
-      dropPosition = isAbove ? 'before' : 'after';
-
-      // Position the indicator
-      if (isAbove) {
-        blockItem.parentNode.insertBefore(indicator, blockItem);
-      } else {
-        blockItem.parentNode.insertBefore(indicator, blockItem.nextSibling);
-      }
-    } else if (!blockItem && blocksList) {
-      // Cursor is in the blocks list but not on a block - show at end
-      const blocks = blocksList.querySelectorAll('.block-item');
-      const lastBlock = blocks[blocks.length - 1];
-      if (lastBlock && lastBlock !== draggedBlock) {
-        dropTarget = lastBlock;
-        dropPosition = 'after';
-        blocksList.appendChild(indicator);
-      }
-    }
-  });
-
-  formElement.addEventListener('dragleave', (e) => {
-    // Only remove indicator if leaving the blocks list entirely
-    const blocksList = e.target.closest('.blocks-list');
-    if (!blocksList || !blocksList.contains(e.relatedTarget)) {
-      removeDropIndicator();
-    }
-  });
-
-  formElement.addEventListener('drop', (e) => {
-    e.preventDefault();
-
-    if (draggedBlock && dropTarget && dropPosition) {
-      if (dropPosition === 'before') {
-        dropTarget.parentNode.insertBefore(draggedBlock, dropTarget);
-      } else {
-        dropTarget.parentNode.insertBefore(draggedBlock, dropTarget.nextSibling);
-      }
-
+  // Drag to reorder blocks: a line shows where the block will land.
+  const dropIndicator = document.createElement('div');
+  dropIndicator.className = 'block-drop-indicator';
+  setupRowDrag(formElement, {
+    rowSelector: '.block-item',
+    mark: (block, position) => block.insertAdjacentElement(position === 'before' ? 'beforebegin' : 'afterend', dropIndicator),
+    unmark: () => dropIndicator.remove(),
+    onMove: () => {
       reindexBlocks(formElement);
       if (onBlockChange) onBlockChange();
-    }
-
-    removeDropIndicator();
+    },
   });
 
   // Update block preview text when preview fields change
@@ -2827,27 +2971,20 @@ function setupArrayHandlers(formElement, onBlockChange) {
     const index = parseInt(editBtn.dataset.editCard, 10);
     const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
     const hiddenInput = cardsContainer.parentElement.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
+    const items = readCards(hiddenInput);
     const item = items[index];
 
-    if (!item) return;
+    // A stored string or number has no fields to edit, and Done would write an
+    // object over it. It can still be deleted.
+    if (!isObject(item)) return;
 
     // Dynamic import
     const { openSingleItemEditor } = await import('./array-editor.js');
 
     // Open editor directly for this specific item
     openSingleItemEditor(item, schema, (updatedItem) => {
-      // Update item in array
       items[index] = updatedItem;
-
-      // Update hidden input
-      if (hiddenInput) {
-        hiddenInput.value = JSON.stringify(items);
-      }
-
-      // Re-render cards with schema for proper title detection
-      const cardSchema = JSON.parse(cardsContainer.dataset.schema || '{}');
-      cardsContainer.innerHTML = items.map((it, i) => generateArrayCard(it, i, cardSchema)).join('');
+      writeCards(hiddenInput, cardsContainer, items);
 
       // Trigger change callback
       if (onBlockChange) onBlockChange();
@@ -2864,19 +3001,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     const index = parseInt(deleteBtn.dataset.deleteCard, 10);
     const hiddenInput = cardsContainer.parentElement.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
-
-    // Remove item
-    items.splice(index, 1);
-
-    // Update hidden input
-    if (hiddenInput) {
-      hiddenInput.value = JSON.stringify(items);
-    }
-
-    // Re-render cards with schema for proper title detection
-    const cardSchema = JSON.parse(cardsContainer.dataset.schema || '{}');
-    cardsContainer.innerHTML = items.map((item, i) => generateArrayCard(item, i, cardSchema)).join('');
+    writeCards(hiddenInput, cardsContainer, readCards(hiddenInput).filter((_, position) => position !== index));
 
     // Trigger change callback
     if (onBlockChange) onBlockChange();
@@ -2893,7 +3018,6 @@ function setupArrayHandlers(formElement, onBlockChange) {
 
     const schema = JSON.parse(cardsContainer.dataset.schema || '{}');
     const hiddenInput = formGroup.querySelector('[data-array-data]');
-    const items = JSON.parse(hiddenInput?.value || '[]');
 
     // Create empty item based on schema
     const newItem = createEmptyArrayItem(schema);
@@ -2901,176 +3025,176 @@ function setupArrayHandlers(formElement, onBlockChange) {
     // Open editor for the new item directly
     const { openSingleItemEditor } = await import('./array-editor.js');
     openSingleItemEditor(newItem, schema, (savedItem) => {
-      // Add to items array
-      items.push(savedItem);
-
-      // Update hidden input
-      if (hiddenInput) {
-        hiddenInput.value = JSON.stringify(items);
-      }
-
-      // Re-render cards with schema for proper title detection
-      cardsContainer.innerHTML = items.map((item, i) => generateArrayCard(item, i, schema)).join('');
+      writeCards(hiddenInput, cardsContainer, [...readCards(hiddenInput), savedItem]);
 
       // Trigger change callback
       if (onBlockChange) onBlockChange();
     }, { isNew: true });
   });
 
-  // Initialize sortable for array cards (features, stats, etc.)
-  initSortableCards(formElement, {
-    cardSelector: '.array-card',
-    containerSelector: '[data-array-cards]',
-    onReorder: (container, fromIndex, toIndex) => {
+  // Drag to reorder cards (features, stats, etc.). The dashboard saves at once
+  // on `cards-reordered`, so onBlockChange (a debounced save) is not called too.
+  const cardMoved = () => formElement.dispatchEvent(new CustomEvent('cards-reordered', { bubbles: true }));
+  const cardMarks = {
+    mark: (card, position) => card.classList.add(`drop-${position}`),
+    unmark: (list) => [...list.children].forEach((card) => card.classList.remove('drop-before', 'drop-after')),
+  };
+  setupRowDrag(formElement, {
+    ...cardMarks,
+    rowSelector: '.array-card',
+    onMove: (list, fromIndex, toIndex) => {
       // Update JSON data in hidden input
-      const hiddenInput = container.parentElement?.querySelector('[data-array-data]');
+      const hiddenInput = list.parentElement?.querySelector('[data-array-data]');
       if (hiddenInput) {
-        const items = JSON.parse(hiddenInput.value || '[]');
+        const items = readCards(hiddenInput);
         const [moved] = items.splice(fromIndex, 1);
         items.splice(toIndex, 0, moved);
-        hiddenInput.value = JSON.stringify(items);
+        storeCards(hiddenInput, items);
       }
+      // The cards were moved, not redrawn: point each one's Edit and Delete
+      // at its new place, or they act on the card that used to be there.
+      directItems(list, 'array-card').forEach((card, index) => {
+        card.dataset.index = index;
+        card.querySelectorAll('[data-edit-card]').forEach((button) => { button.dataset.editCard = index; });
+        card.querySelectorAll('[data-delete-card]').forEach((button) => { button.dataset.deleteCard = index; });
+      });
+      cardMoved();
     },
-    onChange: onBlockChange
   });
 
-  // Initialize sortable for reference cards (testimonials, etc.)
-  initSortableCards(formElement, {
-    cardSelector: '.reference-card',
-    containerSelector: '[data-reference-cards]',
-    onReorder: (container) => {
-      // Update hidden input names with new indices
-      const referenceField = container.closest('.reference-field');
-      const fieldPath = referenceField?.dataset.field;
-      if (fieldPath) {
-        const cards = container.querySelectorAll('.reference-card');
-        cards.forEach((card, index) => {
-          const input = card.querySelector('input[type="hidden"]');
-          if (input) {
-            input.name = `${fieldPath}[${index}]`;
-          }
-        });
-      }
+  // Drag to reorder the rows of an inline list. By the handle only: a row is
+  // text boxes, and selecting text in one with the mouse must not move it.
+  setupRowDrag(formElement, {
+    ...cardMarks,
+    rowSelector: '.array-item',
+    handleSelector: '.array-item-handle',
+    onMove: (list) => {
+      reindexArrayItems(list);
+      cardMoved();
     },
-    onChange: onBlockChange
+  });
+
+  // Drag to reorder reference cards (testimonials, etc.)
+  setupRowDrag(formElement, {
+    ...cardMarks,
+    rowSelector: '.reference-card',
+    onMove: (list) => {
+      const fieldPath = list.closest('.reference-field')?.dataset.field;
+      if (fieldPath) reindexItems(directItems(list, 'reference-card'), fieldPath);
+      cardMoved();
+    },
   });
 }
 
 /**
- * Reusable sortable cards initialization
- * Uses DOM manipulation for reliable drag-and-drop reordering
+ * Drag to reorder the rows of a list (blocks, cards, references, inline
+ * items), the one implementation for all of them.
+ *
+ * A row moves only within the list it was picked up from. In another list it
+ * would carry the wrong schema and path, and what was stored for one row was
+ * saved on the other. Only a drag of the row itself counts, not of something
+ * inside it (a card in a block, an image), and nothing moves when the row or
+ * the one it is dropped beside has been deleted or redrawn since.
+ *
+ * @param {HTMLElement} formElement
+ * @param {object} options
+ * @param {string} options.rowSelector - a row; its parent element is its list
+ * @param {string} [options.handleSelector] - the part of a row that drags it;
+ *   without one, the whole row does
+ * @param {(row: HTMLElement, position: 'before'|'after') => void} options.mark -
+ *   show that the dragged row would land there
+ * @param {(list: HTMLElement) => void} options.unmark - take that away
+ * @param {(list: HTMLElement, fromIndex: number, toIndex: number) => void} options.onMove -
+ *   called once the row is in its new place
  */
-function initSortableCards(formElement, options) {
-  const { cardSelector, containerSelector, onReorder, onChange } = options;
+function setupRowDrag(formElement, { rowSelector, handleSelector, mark, unmark, onMove }) {
+  /** @type {?{row: HTMLElement, list: HTMLElement, target: ?HTMLElement, position: ?string}} */
+  let drag = null;
+  const rowsOf = (list) => [...list.children].filter((child) => child.matches(rowSelector));
+  const clearTarget = () => {
+    unmark(drag.list);
+    drag.target = null;
+  };
+  const endDrag = () => {
+    if (!drag) return;
+    clearTarget();
+    drag.row.classList.remove('dragging');
+    drag = null;
+  };
 
-  let draggedCard = null;
-  let dropTarget = null;
-  let dropPosition = null;
+  // A dragstart names the row, not the part of it that was pressed.
+  let pressed = null;
+  formElement.addEventListener('mousedown', (e) => { pressed = e.target; });
 
   formElement.addEventListener('dragstart', (e) => {
-    const card = e.target.closest(cardSelector);
-    if (!card) return;
-
-    draggedCard = card;
-    card.classList.add('dragging');
+    endDrag(); // one whose row was removed never told the form it ended
+    if (!e.target.matches?.(rowSelector)) return;
+    if (handleSelector && !pressed?.closest(handleSelector)) {
+      e.preventDefault();
+      return;
+    }
+    drag = { row: e.target, list: e.target.parentElement, target: null, position: null };
+    drag.row.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
   });
 
-  formElement.addEventListener('dragend', (e) => {
-    const card = e.target.closest(cardSelector);
-    if (card) {
-      card.classList.remove('dragging');
-    }
-
-    // Clean up all drop indicators
-    formElement.querySelectorAll(cardSelector).forEach(c => {
-      c.classList.remove('drop-before', 'drop-after', 'dragging');
-    });
-
-    draggedCard = null;
-    dropTarget = null;
-    dropPosition = null;
-  });
+  formElement.addEventListener('dragend', endDrag);
 
   formElement.addEventListener('dragover', (e) => {
-    const card = e.target.closest(cardSelector);
-    const container = e.target.closest(containerSelector);
-
-    if (!draggedCard || !container) return;
-
-    // Make sure we're in the same container
-    if (draggedCard.closest(containerSelector) !== container) return;
-
-    if (card && !card.classList.contains('dragging')) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-
-      // Remove existing indicators in this container
-      container.querySelectorAll(cardSelector).forEach(c => {
-        c.classList.remove('drop-before', 'drop-after');
-      });
-
-      // Determine drop position based on cursor location
-      const rect = card.getBoundingClientRect();
-      const midY = rect.top + rect.height / 2;
-      dropPosition = e.clientY < midY ? 'before' : 'after';
-      dropTarget = card;
-
-      card.classList.add(dropPosition === 'before' ? 'drop-before' : 'drop-after');
+    e.preventDefault();
+    if (!drag) return;
+    const { row, list } = drag;
+    if (!list.contains(e.target)) {
+      e.dataTransfer.dropEffect = 'none';
+      clearTarget();
+      return;
     }
+    e.dataTransfer.dropEffect = 'move';
+    const rows = rowsOf(list);
+    let target = rows.find((candidate) => candidate.contains(e.target));
+    let position = 'after';
+    if (target) {
+      const box = target.getBoundingClientRect();
+      if (e.clientY < box.top + box.height / 2) position = 'before';
+    } else {
+      // Between two rows the last choice stands; with none yet, the end.
+      if (drag.target) return;
+      target = rows.at(-1);
+    }
+    if (!target) return;
+    // Back on its own row: it stays where it is.
+    if (target === row) {
+      clearTarget();
+      return;
+    }
+    if (target === drag.target && position === drag.position) return;
+    clearTarget();
+    drag.target = target;
+    drag.position = position;
+    mark(target, position);
+  });
+
+  formElement.addEventListener('dragleave', (e) => {
+    if (drag && !drag.list.contains(e.relatedTarget)) clearTarget();
   });
 
   formElement.addEventListener('drop', (e) => {
-    if (!draggedCard || !dropTarget || !dropPosition) return;
-
     e.preventDefault();
-    e.stopPropagation();
-
-    const container = draggedCard.closest(containerSelector);
-    if (!container) return;
-
-    const cardToMove = draggedCard;
-    const targetCard = dropTarget;
-    const position = dropPosition;
-    const fromIndex = parseInt(cardToMove.dataset.index, 10);
-    let toIndex = parseInt(targetCard.dataset.index, 10);
-
-    // Cleanup state immediately
-    draggedCard = null;
-    dropTarget = null;
-    dropPosition = null;
-    targetCard.classList.remove('drop-before', 'drop-after');
-    cardToMove.classList.remove('dragging');
-
-    // Calculate actual target index
+    if (!drag) return;
+    const { row, list, target, position } = drag;
+    // Asked before endDrag takes the mark away: a drop on the line lands on it.
+    const onItsList = formElement.contains(list) && list.contains(e.target);
+    endDrag();
+    if (!onItsList) return;
+    const rows = rowsOf(list);
+    const fromIndex = rows.indexOf(row);
+    let toIndex = rows.indexOf(target);
+    if (fromIndex === -1 || toIndex === -1) return;
     if (position === 'after') toIndex += 1;
     if (fromIndex < toIndex) toIndex -= 1;
-
-    // Only proceed if position changed
     if (fromIndex === toIndex) return;
-
-    // Move the DOM element
-    if (position === 'before') {
-      container.insertBefore(cardToMove, targetCard);
-    } else {
-      container.insertBefore(cardToMove, targetCard.nextSibling);
-    }
-
-    // Reindex all cards
-    const cards = container.querySelectorAll(cardSelector);
-    cards.forEach((card, newIndex) => {
-      card.dataset.index = newIndex;
-    });
-
-    // Call reorder callback for type-specific logic
-    if (onReorder) {
-      onReorder(container, fromIndex, toIndex);
-    }
-
-    // Dispatch event for the immediate save (the dashboard's cards-reordered
-    // handler persists the reorder). Do NOT also call onChange() — that would
-    // schedule a second debounced save behind the immediate one.
-    formElement.dispatchEvent(new CustomEvent('cards-reordered', { bubbles: true }));
+    target.insertAdjacentElement(position === 'before' ? 'beforebegin' : 'afterend', row);
+    onMove(list, fromIndex, toIndex);
   });
 }
 
@@ -3087,9 +3211,9 @@ export function createEmptyArrayItem(schema) {
   for (const [key, propSchema] of Object.entries(props)) {
     if (propSchema.default !== undefined) {
       item[key] = propSchema.default;
-    } else if (literalChoices(unwrapNullable(propSchema)) !== null) {
-      // A union of literals starts on "Choose..." (literalSelect): '' or 0
-      // would show as a stored value nobody chose, and be saved.
+    } else if (hasFixedChoices(propSchema)) {
+      // A union of literals or an enum starts on "Choose...": '' or 0 would
+      // show as a stored value nobody chose, and be saved.
     } else if (propSchema.type === 'object' && required.has(key)) {
       item[key] = createEmptyArrayItem(propSchema);
     } else if (propSchema.type === 'string') {
@@ -3203,7 +3327,7 @@ function reindexBlocks(formElement) {
 }
 
 /**
- * Reindex array items after removal
+ * Reindex array items after reordering or removal
  */
 function reindexArrayItems(arrayField) {
   reindexItems(directItems(arrayField, 'array-item'), arrayField.dataset.field);
@@ -3222,8 +3346,8 @@ export function createEmptyBlock(blockType, blockSchema) {
 
       if (schema.default !== undefined) {
         block[key] = schema.default;
-      } else if (literalChoices(unwrapNullable(schema)) !== null) {
-        // A union of literals starts on "Choose..." (see createEmptyArrayItem).
+      } else if (hasFixedChoices(schema)) {
+        // Starts on "Choose..." (see createEmptyArrayItem).
       } else if (schema.type === 'array') {
         block[key] = [];
       } else if (schema.type === 'object') {

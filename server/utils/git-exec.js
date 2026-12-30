@@ -240,8 +240,11 @@ export function namedCommandOverrides(cwd) {
       ...configArgs(HARDENING_CONFIG), 'config', '--null', '--name-only', '--get-regexp',
       `^(${NAMED_COMMANDS.map(({ section }) => section).join('|')})\\.`,
     ], { cwd, env: gitEnvironment(), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    // exit 1: none configured (or not a repository)
+  } catch (error) {
+    // Exit 1: none configured (or not a repository). Anything else means the
+    // question went unanswered, and running git without the overrides could
+    // run a driver they switch off, so no git runs.
+    if (error.status !== 1) throw error;
   }
   const overrides = new Set();
   for (const key of output.split('\0')) {

@@ -88,6 +88,15 @@
     /* Above the primary modals (50), below stacked editors and pickers. */
     z-index: 55;
   }
+  /* Bottom left, clear of the toasts and the refusal panel (both top right)
+     and of the Changes panel's buttons. */
+  .media-warnings-panel {
+    @apply fixed bottom-5 left-5 max-w-md max-h-[40vh] overflow-y-auto break-words p-4 pr-8 rounded-lg shadow-lg bg-amber-50 border border-amber-400 text-sm text-amber-900;
+    z-index: 55;
+  }
+  .media-warnings-panel ul {
+    @apply ml-4 list-disc space-y-1;
+  }
   .publish-problems a {
     @apply text-primary-600 underline font-medium;
   }
@@ -168,6 +177,10 @@
   }
   .entry-picker-group {
     @apply px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400;
+  }
+  /* Why a collection has no entries to choose */
+  .entry-picker-note {
+    @apply px-4 py-2 text-sm text-gray-600;
   }
   .entry-picker-row {
     @apply flex items-center gap-2 w-full text-left px-4 py-2 text-sm text-gray-800 cursor-pointer;
@@ -562,25 +575,30 @@
     @apply border-gray-300 shadow-sm;
   }
 
-  .array-card.dragging {
+  .array-card.dragging,
+  .array-item.dragging {
     @apply opacity-50 bg-gray-50;
   }
 
-  .array-card.drop-before {
+  .array-card.drop-before,
+  .array-item.drop-before {
     @apply relative;
   }
 
-  .array-card.drop-before::before {
+  .array-card.drop-before::before,
+  .array-item.drop-before::before {
     content: '';
     @apply absolute left-0 right-0 h-0.5 bg-primary-500 rounded;
     top: -5px;
   }
 
-  .array-card.drop-after {
+  .array-card.drop-after,
+  .array-item.drop-after {
     @apply relative;
   }
 
-  .array-card.drop-after::after {
+  .array-card.drop-after::after,
+  .array-item.drop-after::after {
     content: '';
     @apply absolute left-0 right-0 h-0.5 bg-primary-500 rounded;
     bottom: -5px;

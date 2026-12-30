@@ -26,23 +26,24 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const childZod = process.argv[2] === '--zod' ? Number(process.argv[3]) : null;
 
+const checker = createChecker();
+
 if (childZod === null) {
-  let failed = 0;
   for (const zodVersion of [4, 3]) {
-    const result = spawnSync(process.execPath, [import.meta.path, '--zod', String(zodVersion)], {
-      encoding: 'utf8',
-      env: { ...process.env },
+    checker.check(`zod ${zodVersion}: its checks, above, all passed`, () => {
+      const result = spawnSync(process.execPath, [import.meta.path, '--zod', String(zodVersion)], { encoding: 'utf8', env: { ...process.env } });
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      assert.equal(result.status, 0, `exit ${result.status} ${result.signal ?? ''}`);
     });
-    process.stdout.write(result.stdout);
-    process.stderr.write(result.stderr);
-    if (result.status !== 0) failed++;
   }
-  console.log(failed === 0 ? '\n📊 zod 4 and zod 3 passed.' : `\n📊 ${failed} of 2 zod versions FAILED.`);
-  process.exit(failed === 0 ? 0 : 1);
+  checker.finish();
+  process.exit(process.exitCode ?? 0);
 }
 
 const projectRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `aa-refine-zod${childZod}-`)));
@@ -130,17 +131,7 @@ const pagePath = path.join(projectRoot, 'src/content/pages/home.md');
 writeProjectFile('src/content/pages/home.md', '---\ntitle: Home\n---\n');
 writeProjectFile('src/content/plain/note.md', '---\ntitle: Note\n---\nBody.\n');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ [zod ${childZod}] ${name}`);
-  } catch (error) {
-    console.error(`❌ [zod ${childZod}] ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const check = (name, run) => checker.check(`[zod ${childZod}] ${name}`, run);
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -263,5 +254,4 @@ await check('DELETE: the response carries no server path', async () => {
 });
 
 server.close();
-console.log(`[zod ${childZod}] ${passed} checks passed${process.exitCode ? ', some FAILED' : ''}.`);
-process.exit(process.exitCode || 0);
+checker.finish();

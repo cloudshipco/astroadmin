@@ -217,17 +217,20 @@ export const CHECKS = [
       if (facts.allowedHosts === 'missing' && facts.hmr === 'enabled') {
         return { severity: 'skip', message: 'Applies only to the hosted editor (a preview behind a proxy): vite.server.allowedHosts and hmr: false are not set, which is right for a local setup.' };
       }
+      // The integration adds the preview's host whatever the site's own list
+      // holds (integration/index.js), so that list matters only without it.
+      const allowedHosts = facts.addsPreviewHost ? 'set' : facts.allowedHosts;
       const problems = [];
-      if (facts.allowedHosts === 'missing') problems.push('vite.server.allowedHosts is not set, so Vite refuses the proxied preview host');
+      if (allowedHosts === 'missing') problems.push('vite.server.allowedHosts is not set, and the config does not plainly call astroadmin() with the integration enabled, which would add the preview host, so Vite refuses the proxied preview');
       if (facts.hmr === 'enabled') problems.push('vite.server.hmr is not false; the editor refreshes the preview itself and HMR cannot cross the preview proxy');
-      const unknown = [facts.allowedHosts === 'unknown' ? 'allowedHosts' : null, facts.hmr === 'unknown' ? 'hmr' : null].filter(Boolean);
+      const unknown = [allowedHosts === 'unknown' ? 'allowedHosts' : null, facts.hmr === 'unknown' ? 'hmr' : null].filter(Boolean);
       if (unknown.length > 0) {
         problems.push(`could not verify vite.server ${unknown.join(' and ')}: the value is not a plain literal, or a spread or computed key may override it; check by hand`);
       }
       if (problems.length > 0) {
         return { severity: 'warn', message: `For the hosted editor: ${problems.join('; ')}.` };
       }
-      return { severity: 'pass', message: 'vite.server.allowedHosts is set and hmr is false.' };
+      return { severity: 'pass', message: facts.addsPreviewHost ? 'astroadmin() adds the preview host to vite.server.allowedHosts, and hmr is false.' : 'vite.server.allowedHosts is set and hmr is false.' };
     },
   },
   {

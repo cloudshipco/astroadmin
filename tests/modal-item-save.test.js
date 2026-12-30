@@ -14,6 +14,8 @@
  *   - controls: a cleared nullable saves null, an emptied optional list is
  *     dropped, an untouched item is its stored self (an unrendered property
  *     included), and a property the schema does not render is kept.
+ *   - the modal's delayed focus of its first field leaves a field already in
+ *     use alone (on a slow machine, text went into the wrong field).
  *
  *   bun tests/modal-item-save.test.js
  */
@@ -21,6 +23,7 @@
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
 import { z } from 'zod';
+import { createChecker } from './helpers/check.js';
 
 const window = new Window({ url: 'http://localhost/' });
 globalThis.window = window;
@@ -37,18 +40,7 @@ window.confirm = () => true;
 
 const fg = await import('../ui/form-generator.js');
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.log(`❌ ${name}\n   ${error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 // The same serializer the schema parser uses for a zod 4 site.
 const toSchema = (zodSchema) => z.toJSONSchema(zodSchema, { reused: 'inline', unrepresentable: 'any', io: 'input' });
@@ -219,5 +211,18 @@ await check('a new card: an optional number starts empty and is left out', async
   assert.deepEqual(saved.stats, [{ label: 'New', total: 0 }]);
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+await check('opening an item focuses its first field, but never takes the cursor from another', async () => {
+  const schema = toSchema(z.object({ stats: z.array(z.object({ label: z.string(), note: z.string() })) }));
+  const focusedAfterDelay = async (field) => {
+    const overlay = await openCard(render(schema, { stats: [{ label: 'L', note: 'N' }] }), 0);
+    if (field) overlay.querySelector(`[name="${field}"]`).focus();
+    await new Promise((resolve) => setTimeout(resolve, 150)); // past the modal's own delay
+    const { name } = document.activeElement;
+    done(overlay);
+    return name;
+  };
+  assert.equal(await focusedAfterDelay(null), 'label');
+  assert.equal(await focusedAfterDelay('note'), 'note');
+});
+
+finish();

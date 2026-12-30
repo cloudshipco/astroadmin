@@ -11,6 +11,7 @@
 
 import assert from 'node:assert';
 import { Window } from 'happy-dom';
+import { createChecker } from './helpers/check.js';
 
 /** A real JSON Response: the dashboard reads bodies through readJson (ui/api-response.js). */
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -27,18 +28,7 @@ globalThis.alert = (message) => alerts.push(message);
 const { generateForm } = await import('../ui/form-generator.js');
 const { applyPickedImage, registerEntryContext, resolveImageUrl } = await import('../ui/field-widgets.js');
 
-let passed = 0;
-const failures = [];
-async function check(name, fn) {
-  try {
-    await fn();
-    console.log(`✅ ${name}`);
-    passed++;
-  } catch (error) {
-    console.log(`❌ ${name}\n   ${String(error.message).split('\n').join('\n   ')}`);
-    failures.push(name);
-  }
-}
+const { check, finish } = createChecker();
 
 const schema = {
   type: 'object',
@@ -146,6 +136,4 @@ await check('an existing image() value renders its thumbnail on first load', () 
   assert.equal(pickerFor(unopened, 'cover').querySelector('[data-preview-img]').getAttribute('src'), '/assets/images/x.png');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed, ${failures.length} failed.\n`);
-if (failures.length) process.exit(1);
+finish();

@@ -36,6 +36,8 @@ previewed.
   them reliably. Export an MP4 instead (H.264, which every browser plays).
 - **At most 20MB.** About 20 seconds at 720p fits. The editor checks the
   size before uploading.
+- The place a video was filmed is removed when it is uploaded. See
+  [Where a photo was taken](./configuration.md#where-a-photo-was-taken).
 - Uploads go to `public/images/` and are committed and pushed on Publish
   like images. Every video an editor replaces stays in the repo's history.
   GitHub warns at 50MB per file and refuses files over 100MB.
@@ -92,9 +94,13 @@ it from a small script:
   FOLDER is followed, so a deploy layout such as
   `releases/N/public/images -> /srv/shared/images` builds. A `?query` or
   `#t=5` after a local video or poster path is not part of the file name: the
-  file is checked without it, and it is kept on the URL (on the optimised
-  poster too). In `astro dev` a
+  file is checked without it, and it is kept on the video's URL. An optimised
+  poster's URL drops it, as `CmsImage`'s do. In `astro dev` a
   file uploaded after the server started is used as it is.
+- **A page rendered on demand** (a site with an adapter, no `prerender`)
+  looks for the files as it renders, so the server needs the site's `public/`
+  folder at the path it was built at. See
+  [Pages rendered on demand](./optimised-images.md#pages-rendered-on-demand).
 - A local path is served under the site's `base`: `/images/loop.mp4` is
   requested as `/blog/images/loop.mp4` with `base: '/blog'`.
 - `class`, `id` and other attributes go on the `<video>`; `wrapperClass` goes

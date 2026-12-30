@@ -5,6 +5,7 @@
 
 import { escapeHtml } from './escape-html.js';
 import { readJson, failureText } from './api-response.js';
+import { showMediaWarnings } from './media-warnings.js';
 
 let panelOpen = false;
 let currentStatus = null;
@@ -435,6 +436,8 @@ async function performCommit(message) {
     });
 
     const data = await readJson(res);
+    // First: an alert below would hold it back until it is closed.
+    showMediaWarnings(data);
 
     if (data.success) {
       await loadStatus();

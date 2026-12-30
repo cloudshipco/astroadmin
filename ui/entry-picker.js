@@ -25,7 +25,10 @@ function readGroups(select) {
   const groups = [];
   for (const group of select.querySelectorAll('optgroup')) {
     const rows = [];
+    let note = null;
     for (const opt of group.querySelectorAll('option')) {
+      // Why a collection has no entries to choose (#85): text, not a choice.
+      if (opt.dataset.note !== undefined) note = opt.textContent;
       if (!opt.value) continue;
       const isNew = opt.value.startsWith('new:');
       rows.push({
@@ -39,7 +42,7 @@ function readGroups(select) {
         isNew,
       });
     }
-    if (rows.length) groups.push({ label: group.label, rows });
+    if (rows.length || note) groups.push({ label: group.label, rows, note });
   }
   return groups;
 }
@@ -106,15 +109,24 @@ export function initEntryPicker(select) {
       }
     }
     let rowId = 0;
+    let noteShown = false;
     for (const group of groups) {
       const matching = group.rows.filter(
         (r) => !q || r.label.toLowerCase().includes(q) || r.raw.toLowerCase().includes(q),
       );
-      if (!matching.length) continue;
+      const showNote = group.note !== null && (!q || group.label.toLowerCase().includes(q));
+      if (!matching.length && !showNote) continue;
       const header = document.createElement('div');
       header.className = 'entry-picker-group';
       header.textContent = group.label;
       list.appendChild(header);
+      if (showNote) {
+        const note = document.createElement('p');
+        note.className = 'entry-picker-note';
+        note.textContent = group.note;
+        list.appendChild(note);
+        noteShown = true;
+      }
       for (const r of matching) {
         const row = document.createElement('button');
         row.type = 'button';
@@ -139,7 +151,7 @@ export function initEntryPicker(select) {
         rowEls.push(row);
       }
     }
-    emptyEl.classList.toggle('hidden', rowEls.length > 0);
+    emptyEl.classList.toggle('hidden', rowEls.length > 0 || noteShown);
     // Highlight the current entry, or the first row when filtering.
     const currentIdx = rowEls.findIndex((el) => el.dataset.value === select.value);
     setActive(q ? 0 : currentIdx >= 0 ? currentIdx : 0);

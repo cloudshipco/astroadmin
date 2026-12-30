@@ -88,6 +88,12 @@ it only where the real zod refuses it at exactly its path and accepts it absent
 Verify a change here in a real browser too (recipe below): Chrome normalises values that
 happy-dom does not (`datetime-local` `.100` reads back as `.1`).
 
+(7) **Only a bracketed path segment (`[0]`) is a list index**; `2024` is an object key (split
+with `pathSegments`), or an edit saves two thousand nulls. (8) **A stored key the schema does
+not render is kept** in every bound container (`keepUnrendered`) unless its schema is strict;
+an old alt key goes only when its text was moved or cleared. (9) A select on "Choose..."
+(`data-choose`) reads as absent, required or not.
+
 Three invariants that are easy to break and fail silently:
 
 1. **The input element must carry the schema type.** `extractFields` reads the *DOM*, not the
@@ -153,12 +159,18 @@ over-redaction in every version of "show the output with server paths removed or
 ## Testing
 
 Tests are standalone scripts under `tests/`, each run as its own process.
-`npm run test:unit` (`bun tests/run-unit.js [word...]`) runs the fast server-less
-ones in turn and prints a summary (94 files in FAST_TESTS, ~300 s on a loaded machine, measured
-2026-10-30; review lanes may add more); a new fast test
-goes in its list, and its header names every file it leaves out. The
-slow ones (full Astro builds, a browser) are run by name before a release, and the
-shelved SQLite store's are `npm run test:db`. Most run server-less and need env vars:
+`npm run test:unit` (`bun tests/run-unit.js [word...]`) runs the fast ones several at a time
+(4, or 2 on a busy machine; `--jobs 1` is serial), `npm run test:slow` the ones with full Astro
+builds, an install or a long browser run (before a release), and `npm run test:db` the shelved
+SQLite store's. Every `tests/*.test.js` must be in one of the lists in `run-unit.js`, or the run
+fails; one with fixed ports or tight timings goes in `SERIAL_REASONS`. Every test uses
+`tests/helpers/check.js` (`createChecker`, `finish()` last), so a red file cannot end on a green
+line (#94; `run-unit` fails on a file that does not, and passes one on the counts it records in
+`AA_TEST_RECORD`, never on its exit code alone). A check that cannot run here calls
+`skip(name, reason)`, and the summary names it as not run. `createChecker({ stopAtFailure: true })` is
+for a file whose checks build on each other's state. Create it before replacing any console method, let a setup error propagate, and set
+your own `TMPDIR` in a test that inspects `os.tmpdir()`: files run in parallel. CI (`.github/workflows/test.yml`, #49) runs the fast list on Bun 1.4.5: on 1.3.4 a
+large upload to any express server can stall for good. Most run server-less and need env vars:
 
 - **Run them as `bun tests/<file>.js`, never `bun test <file>`.** `bun test`
   sets `NODE_ENV=test`, which every spawned `astro build` inherits, so
@@ -371,7 +383,7 @@ shelved SQLite store's are `npm run test:db`. Most run server-less and need env 
   (`server/utils/throwaway-worktree.js`): a person's stale worktree record survives a
   publish, our own leftover record is removed, an in-use one is kept, nothing the publish
   added stays registered, and broken config that only linked worktrees see refuses the
-  publish with nothing committed. ~3 s.
+  publish with nothing committed. No directory is ever swept, whatever its name or age. ~3 s.
 - `bun tests/publish-bodies.test.js` — the refusal bodies say "committed" only when this
   request committed. <1 s.
 - `bun tests/git-environment.test.js` — git's environment (#64), through a real publish:
@@ -620,8 +632,8 @@ shelved SQLite store's are `npm run test:db`. Most run server-less and need env 
 - `bun tests/content-round-trip.test.js` — a save changes only what the editor changed
   (`server/utils/content-format.js`): existing keys keep their place (a file() entry's `id`
   too), untouched file() entries and frontmatter keys stay byte-identical, inline JSON
-  arrays stay inline, an unquoted YAML date stays an unquoted Date (a quoted one stays a
-  string), a NEW value in a schema date field is written as an unquoted date, and a new
+  arrays stay inline, an unquoted YAML date stays an unquoted Date (an UNTOUCHED quoted one
+  stays a string, a changed one in a non-coerced `z.date()` is written as a date), a NEW value in a schema date field is written as an unquoted date, and a new
   entry in a JSON-only glob() collection is a `.json` file. Every preserved rendering is
   parsed back and compared; on any mismatch the plain serialisation is written.
 - `bun tests/cli-dev.test.js` — `astroadmin dev` starts Astro on the port in
@@ -678,7 +690,8 @@ shelved SQLite store's are `npm run test:db`. Most run server-less and need env 
 - `bun tests/dev-toolbar.test.js` — the integration hides Astro's dev toolbar in the
   preview AstroAdmin runs (ASTROADMIN_PROJECT_ROOT naming the site: `astroadmin dev`, the
   hosted preview unit) and nowhere else (plain `astro dev` is the positive control). Real
-  Astro 7.3.8 from the packed tarball; ~25 s; ports 3741, 4741-4745.
+  Astro 7.3.8 from the packed tarball; ~25 s; ports 3741, 4741-4749. Also that
+  the preview AstroAdmin runs answers on its own `preview.url` host, and no other (#27).
 - `bun tests/doctor-cross-device.test.js` — the doctor's build with TMPDIR on another
   filesystem (an hdiutil disk image; macOS only, says NOT RUN elsewhere): no EXDEV. ~15 s.
 - `bun tests/route-detection.test.js` — auto-detected preview routes are only declared
@@ -796,6 +809,54 @@ queue, so the old body is never written back.
   read-only only in an entry with no id (`isEntryIdentityField`; a new entry starts with
   `id`, else `slug`). Control: a slug beside an id is ordinary data and its edit is
   saved. Real parser, app and renderer. ~1 s.
+- Added 2026-12-28 (plans/2026-12-28-backlog-wave-4.md); each file's header has the detail:
+  - `media-metadata` / `media-location` (#105): uploads, and changed media at Publish/Commit, lose
+    their location, serials and owner by same-length edits in place (offsets in MPF, AVIF and
+    MP4), used only if a re-read finds nothing private and everything else hashes the same.
+    `hasLocationEvidence` has the last word on the whole file: a new location form goes there and
+    in the test's `LOCATION_FORMS`, a new place in `CARRIERS`. Best effort for what devices
+    and common software write, not a guarantee: no parsers for disguised encodings. Lists of parts go
+    through `hold` (memory). Photos are written with `installFile` (`server/utils/partial-files.js`:
+    `.astroadmin/partial/`, then rename); only files recorded there are swept, never by name. The scans
+    and the rebase share one known upstream base, from `commitInCheckout`. An unpushed commit holding a location is warned of, never rewritten.
+    `media-warnings`: the panel (`ui/media-warnings.js`, never a toast), and one commit with
+    nothing stubbed.
+  - `single-entry`, `single-entry-translations` (#106): `server/utils/singletons.js` alone decides
+    which collections hold one entry (a required literal `id`, or a literal `slug` in a `.strict()`
+    object with no `id`, or config `singletons`); a second entry and a delete are a 409. Check and write
+    are one step: the rule is a `guard` passed to `writeContent`/`deleteContent`, run inside the write's
+    checkout hold; it must not write or wait for a write. A `file()`
+    collection has no translations (`translatable: false`): the server refuses another language, and
+    the dashboard asks `localeOf(collection)`, never `currentLocale`, for an entry.
+  - `card-blocks` (#100): blocks inside a card work in the item modal. `setupRowDrag` is the only drag
+    for form lists, and a row never leaves its list. An entry whose root its form cannot hold
+    (`formHoldsEntry`) gets no form and no saver. `unrendered-keys`,
+    `field-paths`, `stored-keys-browser` (slow): rules (7) and (8) above; also
+    file() entries without languages, read-only roots, real mouse drags (blocks, cards, references and inline
+    rows, the last by their handle only; a cancelled or returned one saves nothing), and an unsent edit when the language is switched.
+  - `plain-warnings` (#60): `issue-sentences.js` rewords an issue only when its message equals
+    zod's own default for it; a site's own message is shown as written. `new-entry-browser`: new
+    entries, enums, cards and warnings in the real dashboard, by the saved file.
+  - `file-object-collection` (#85): `{ "<id>": {...} }` file() JSON and all other JSON is edited as
+    text at every depth by `serializeJson` alone, so unchanged values keep their bytes; never
+    re-serialise the parsed object (JavaScript reorders number-like keys, rounds large numbers).
+    YAML and TOML files of that shape are refused with a reason.
+  - `nested-dates` (#66): a new or changed `z.date()` anywhere is an unquoted YAML date, unless the
+    site's zod (`DATE_ZOD`) reads it better as text. A list row that cannot be identified never supplies
+    a value. The server asks a site's zod only through `askSchema` (async, 3 s limit), never
+    `safeParse`: a rejecting async refinement ends the process.
+  - `two-zods` (#61): `astro:content`'s `z` is Astro's, a bare `zod` the site's, AstroAdmin's when
+    neither is installed; image()/reference() stand-ins come only from `createStandIns`.
+    `schema-parser-isolation`: parses in one millisecond never share a bundle; synchronous fs only.
+  - `git-commit-route` (#98, #102): counts come from git, not simple-git's summary; nothing to
+    commit is a 400 before the remote refusal. Never catch a failed git config read as "none set"
+    (#97): it fails closed.
+  - `library-images-plugin`, `library-images-check` (slow) (#91): in a static build with the
+    integration, originals of `public/images/` stay out of `_astro/`. The plugin answers only for
+    this package's `components/library-images.js`, compared as a file on disk; `fsPath` stays
+    non-enumerable and names never hold an absolute path, or the check's image cache goes cold. A
+    copy is made at render, not import, refused if the photo changed since it was hashed, and keeps the
+    source's extension (Astro picks `assetsPrefix` by it).
 - `bun tests/schema-references.test.js` — Astro's `reference()` parses (a string id;
   `z.array(reference(c))` a list) carrying `referenceCollection`, and `<base>Ids` resolves
   against the DECLARED collections (`<base>s`, `<base>`, `<base>es`, y->ies; nothing declared
@@ -1025,7 +1086,8 @@ queue, so the old body is never written back.
 
 `astroadmin doctor` (`server/doctor/`, docs/doctor.md) has six test files:
 `doctor-coverage` (built-HTML checks on a fixture page, each shown red on a mutated copy),
-`doctor-static` (config, lockfile, submodule, workspace and sharp checks on throwaway repos),
+`doctor-static` (config, lockfile, submodule, workspace and sharp checks on throwaway repos;
+`allowedHosts` is needed only where the config does not plainly call an enabled `astroadmin()`),
 `doctor-cli` (exit codes, `--json`, `--build`, the site's installed astro and never a fetched
 one; a failed build's details point at the output above, never a server log; the doctor
 builds under `<site>/node_modules/.cache`, since Astro 6.3 loses src/assets images when
@@ -1062,7 +1124,8 @@ only when `parseCrop` (components/crop.js, what the build reads it with) accepts
 Astro config's `image.service.entrypoint`
 is an `imageService` fact of `readAstroConfigFacts`; `astroadmin.config.js` is loaded per
 site by `readAdminConfigFacts` (never `getConfig()`, bound to one process root); each
-branch seen red by disabling it. Run each with `bun tests/doctor-<name>.test.js`.
+branch seen red by disabling it. Run them with `bun tests/run-unit.js --slow doctor` (`doctor-coverage` and
+`doctor-notice` are in the fast list).
 
 **The doctor and the publish check use synchronous fs, never `fs/promises`.** Under Bun 1.3.4
 on macOS an `fs/promises` call made while child processes start and exit can lose its completion
@@ -1103,7 +1166,11 @@ it reads); every status passes `--ignore-submodules=all` (a repo's
 `submodule.<name>.ignore=none` outranks the config default). Worktrees (the check's, the
 rebase's) are added `--no-checkout` and checked out by `reset --hard` run IN the worktree,
 since an `includeIf` on the git directory can configure a linked worktree differently.
-Commit and publish refuse, before any other git work, an index holding a gitlink (409). `GIT_PROXY_COMMAND` is empty by
+Commit and publish refuse, before any other git work, an index holding a gitlink (409).
+The branch, HEAD and upstream are read ONCE (`readPosition`, `commitInCheckout`), the fetch comes
+before the photo check and the commit, and `assertStillAt` stops the publish before the commit (409),
+before the checkout moves and before the push (500): someone can switch the branch on the server
+at any moment, and re-reading it later pushed another branch's draft to `main`. `GIT_PROXY_COMMAND` is empty by
 default and `GIT_TERMINAL_PROMPT=0`. ssh credentials come from the admin user's own ssh
 (its `~/.ssh/config` and agent) or the operator's `GIT_SSH_COMMAND`; HTTPS credentials from
 `GIT_ASKPASS` or the remote URL (no credential helper, osxkeychain included). A site whose files go through a filter (LFS or any clean/smudge driver an
@@ -1129,7 +1196,8 @@ Two layers, deliberately unequal:
    saves are unstaged, #57). The rebase runs in a throwaway detached worktree
    (`--no-autostash --no-update-refs`, `--onto <fetched> <base>`, where the base is the
    newest upstream value the local branch contains among the remote-tracking ref and our
-   own record `refs/astroadmin/upstream/<hash>`, updated after each fetch and push; the
+   own record `refs/astroadmin/upstream/<hash>`, kept per URL (the tracking ref goes by the
+   remote's name, so it counts only while the record under that name agrees with the URL's), updated after each fetch and push; the
    merge-base only when nothing is known. So a commit force-pushed away upstream is not
    replayed, whatever the remote layout or reflog. The record moves only when the branch is
    on what was fetched (it already contains it, after `reset --keep`, or after a push),
@@ -1203,8 +1271,7 @@ octals, object-shaped `file()` JSON, `reference()`, locale variants). Astro is e
 construction. Any NEW route that pushes must go through `pushIfAstroAccepts`; there is
 deliberately no bare push endpoint.
 
-The worktree gets its own `node_modules` (a symlink per package, or for a package shipping
-`.astro` files a real directory tree; see below) WITHOUT dot-directories
+The worktree gets its own `node_modules` (a symlink per package) WITHOUT dot-directories
 other than `.bin`: Astro writes its content data store into `node_modules/.astro`, so
 linking the whole directory would let the check overwrite the running preview's store.
 That also left Astro's image cache out, so every check re-optimised every image and a
@@ -1216,16 +1283,13 @@ file name is in the build output, and never a failure of the check (`imageCacheP
 `seedImageCache`, `keepImageCache`). A
 custom `cacheDir` inside `node_modules` that does NOT start with a dot would still be
 shared; none of our sites set one. Hoisted `node_modules` above a monorepo site are
-mirrored too. A package that ships `.astro` files is not one link: it is a real directory
-down to each `.astro` file, which is COPIED, with links for everything else
-(`linkNodeModules`, #89). Vite names a linked module by its real path, and Astro looks up a
-component's `<style>`/`<script>` sub-module through `normalizeFilename`, which joins an
-absolute path sharing no top directory with the root onto the root, so a linked component
-with a `<style>` failed with "No cached compile metadata found". It passes by accident
-wherever the checkout and TMPDIR share a top directory (macOS `/private`), so test it with
-them apart. A package that is a link (pnpm's `.pnpm` store) and ships `.astro` files is
-mirrored at its real place inside the worktree's node_modules, so its store-local
-dependencies resolve. A tracked `.env` is the committed one; only gitignored `.env*` files are
+mirrored too. Packages are therefore built from the live checkout's files, by their real
+paths, and Astro's `normalizeFilename` joins an absolute path sharing no top directory with the
+root onto the root ("No cached compile metadata found", #89, #92). So the check's worktree must
+share a top directory with the checkout: `checkWorktreeRoot` picks TMPDIR, else the user's
+cache folder, else `.git/astroadmin/worktrees`, which is last because walking up from it reaches the live
+checkout (an uncommitted `tsconfig.json` was found that way). It passes by accident wherever
+checkout and TMPDIR share one (macOS `/private`), so test it with them apart. A tracked `.env` is the committed one; only gitignored `.env*` files are
 copied in from the live checkout.
 
 ## Releasing

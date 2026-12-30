@@ -21,6 +21,7 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-image-symlink-')));
@@ -66,17 +67,7 @@ writeProjectFile('src/assets/images/.keep', '');
 fs.symlinkSync(path.join(outside, 'secret.png'), path.join(projectRoot, 'public/images/link.png'));
 fs.symlinkSync(path.join(outside, 'secret.png'), path.join(projectRoot, 'src/assets/images/source-link.png'));
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 /** Every file under a directory (following nothing), with its bytes. */
 function filesUnder(directory) {
@@ -191,11 +182,8 @@ try {
     const response = await fetch(`${base}/api/images`, { method: 'POST', headers: { cookie }, body: form });
     assert.equal(response.status, 200, await response.text());
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   server.close();
   fs.rmSync(sandbox, { recursive: true, force: true });
 }
-process.exit(process.exitCode || 0);
+finish();

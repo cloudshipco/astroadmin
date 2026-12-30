@@ -23,6 +23,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-publish-check-'));
@@ -141,19 +142,8 @@ async function publish() {
   return res;
 }
 
-let passed = 0;
-// Failure sentinel: already reported by check(), unwinds to the finally cleanup.
-class CheckFailed extends Error {}
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    throw new CheckFailed(name);
-  }
-}
+// Later checks use what earlier ones wrote, so the first failure ends the file.
+const { check, finish } = createChecker({ stopAtFailure: true });
 
 try {
 
@@ -383,18 +373,16 @@ await check("the check runs in its own worktree, at HEAD, without the site's Ast
   const fullConfig = await getConfig();
   const result = await checkHeadWithAstro({
     ...fullConfig,
-    // Packages are links; one that ships .astro files is a real directory
-    // holding copies of them and links for the rest (#89).
-    build: { check: 'pwd; git rev-parse HEAD; test -L node_modules/zod && test -L node_modules/astro/dist'
-      + ' && test -f node_modules/astro/components/Code.astro && test ! -L node_modules/astro/components/Code.astro'
-      + ' && test ! -e node_modules/.astro && echo isolated' },
+    // Every package is one link, those shipping .astro files too (#92).
+    build: { check: 'pwd; git rev-parse HEAD; test ! -L node_modules && test -L node_modules/zod && test -L node_modules/astro'
+      + ' && test -f node_modules/astro/components/Code.astro && test ! -e node_modules/.astro && echo isolated' },
   });
   assert.equal(result.success, true, result.rawOutput);
   const [workingDirectory, checkedCommit, marker] = result.rawOutput.trim().split('\n');
   assert.equal(path.basename(workingDirectory), 'worktree', 'ran in the check worktree');
   assert.ok(workingDirectory.includes('astroadmin-check-'), workingDirectory);
   assert.equal(checkedCommit, localHead());
-  assert.equal(marker, 'isolated', 'packages linked, .astro files copied, cache directory left out');
+  assert.equal(marker, 'isolated', 'packages linked, cache directory left out');
   assert.equal(git(projectRoot, 'worktree', 'list').split('\n').length, 1, 'the worktree was removed');
 });
 
@@ -611,12 +599,7 @@ await check("no check rewrote the site's own Astro cache", () => {
   assert.equal(fileHash(liveCacheFile), liveCacheBefore);
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-
-} catch (error) {
-  if (!(error instanceof CheckFailed)) console.error(error);
-  process.exitCode = 1;
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
+finish();

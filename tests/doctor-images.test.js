@@ -35,6 +35,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { runDoctor, DOCTOR_CHECKS } from '../server/doctor/index.js';
+import { createChecker } from './helpers/check.js';
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-doctor-images-'));
 
@@ -51,17 +52,7 @@ function fileOfSize(bytes, seed) {
   return buffer;
 }
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 let siteCounter = 0;
 function newDir() {
@@ -485,4 +476,4 @@ await check('the checks name the version that added them', async () => {
 });
 
 fs.rmSync(tempRoot, { recursive: true, force: true });
-console.log(`\n📊 ${passed} checks passed.`);
+finish();

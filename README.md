@@ -65,7 +65,7 @@ npx astroadmin dev --no-astro
 
 ```bash
 # Check the site's setup and click-to-edit coverage
-npx astroadmin doctor
+npx --no astroadmin doctor
 ```
 
 The default login is `admin` / `admin`. Before the editor is reachable from
@@ -157,7 +157,9 @@ export default defineConfig({
 In the preview AstroAdmin runs (`astroadmin dev`, or the hosted preview, both
 of which set `ASTROADMIN_PROJECT_ROOT` to the site) it also hides Astro's dev
 toolbar. Your own `astro dev` keeps it, and `astroadmin({ devToolbar: true })`
-keeps it in the preview too.
+keeps it in the preview too. There it also lets Vite serve the host of
+`preview.url`, for a preview behind a proxy. In a build it keeps the originals
+of your uploads out of `/_astro/` ([optimised images](./docs/optimised-images.md)).
 
 A collection such as `team` has no URL of its own. If a block lists its
 entries (a `team` block with `teamIds: z.array(z.string())`, or
@@ -206,7 +208,7 @@ and [doctor](./docs/doctor.md).
 running at the URL in `preview.url` (port 4321 by default).
 
 **A click in the preview does nothing, or the first publish on a new host
-fails.** Run `npx astroadmin doctor`.
+fails.** Run `npx --no astroadmin doctor`.
 
 ## Hosted version
 

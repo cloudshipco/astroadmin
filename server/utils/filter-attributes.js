@@ -34,8 +34,10 @@ const PLAIN_NAME = /^[A-Za-z0-9._-]+$/;
  */
 export async function filterDriverInUse(git) {
   const names = new Set([ALWAYS_REFUSED]);
-  // `-z`: each entry is `key\nvalue`. No output (exit 1) when none is set.
-  const configured = await git.raw(['config', '-z', '--get-regexp', '^filter\\..+\\.(clean|smudge|process)$']).catch(() => '');
+  // `-z`: each entry is `key\nvalue`. When none is set git exits 1 and prints
+  // nothing, which simple-git resolves as ''. Any error it does reject with
+  // (an unreadable config) is thrown on: "could not ask" is not "no filter".
+  const configured = await git.raw(['config', '-z', '--get-regexp', '^filter\\..+\\.(clean|smudge|process)$']);
   for (const entry of configured.split('\0')) {
     const [key, value = ''] = entry.split('\n');
     const match = /^filter\.(.+)\.[^.]+$/s.exec(key);

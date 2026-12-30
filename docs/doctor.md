@@ -15,14 +15,24 @@ feature your site may not use yet.
 ## Running it
 
 ```bash
-npx astroadmin doctor
+npx --no astroadmin doctor
 ```
 
-From the site's directory, or name it:
+Run it in the site's directory. From somewhere else, change into the site
+first:
 
 ```bash
-npx astroadmin doctor --project ../site-a
+cd ../site-a && npx --no astroadmin doctor
 ```
+
+`npx` runs the AstroAdmin installed where you are, so
+`--project ../site-a` from another site's directory would check site-a with
+the other site's version.
+
+`--no` makes `npx` run the AstroAdmin the site has installed, and stop if
+there is none. Without it (or with `bunx`), a site that has not installed
+AstroAdmin would download whatever version the registry has that day, whose
+checks may not match the version the site runs.
 
 | Option | Effect |
 |---|---|
@@ -148,21 +158,28 @@ applies to `hosted-preview-config`.
 
 A hosted editor shows the preview from its own subdomain through a proxy. Vite
 refuses requests for hosts it does not know, and its HMR websocket cannot cross
-the proxy, so the site needs:
+the proxy, so the site needs `hmr: false`:
 
 ```js
 vite: {
   server: {
-    allowedHosts: ['.admin.example.com', 'localhost'],
     hmr: false,
   },
 },
 ```
 
+The host needs no setting of its own: in the preview AstroAdmin runs, the
+`astroadmin()` integration adds the host of `preview.url` to
+`vite.server.allowedHosts`. The check warns about `allowedHosts` only when the
+site does not set it and the config does not plainly call `astroadmin()` with
+the integration enabled (a call with `enabled: false`, or options the doctor
+cannot read). A preview you start yourself needs
+`ASTROADMIN_PROJECT_ROOT`; see [Preview](./configuration.md#preview).
+
 The editor refreshes the preview itself after a save, so nothing is lost by
 turning HMR off. A site with neither setting is taken to be edited only
-locally, and the check is skipped; with one of them, it warns about the
-other.
+locally, and the check is skipped; with `allowedHosts` alone, it warns about
+HMR.
 
 Properties are read the way JavaScript applies them: the last one wins. A
 `...spread` or computed key after the setting (or with no plain setting at

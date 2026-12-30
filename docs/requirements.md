@@ -28,21 +28,27 @@ your-astro-site/
         ├── pages/          (a glob() collection: one .md file per entry)
         │   ├── home.md
         │   └── about.md
-        └── team.json       (a file() collection: one JSON array)
+        └── team.json       (a file() collection: one JSON file)
 ```
 
 The collection folders and files can live anywhere; AstroAdmin reads and
 writes wherever each loader points. A `glob()` loader without a `base` is
 read from `src/content/<collection>/`.
 
+A site with an adapter that uses `CmsImage` or `CmsVideo` on pages rendered
+on demand needs its `public/` folder on the server too, at the path it was
+built at: see
+[Pages rendered on demand](./optimised-images.md#pages-rendered-on-demand).
+
 ## Content files
 
 | Kind | Files | Notes |
 |---|---|---|
 | `glob()` collection | `.md`, `.mdx` or `.json`, one per entry | The slug is the path under `base`, without the extension. A new entry gets the first of `.md`, `.mdx` and `.json` the loader pattern matches. |
-| `file()` collection | One `.json` file | Must be an array of objects; entries are matched by `id`. |
+| `file()` collection | One `.json` file | An array of objects, matched by `id` (or `slug`), or an object whose keys are the entry ids. The file keeps the shape it has. |
 
-YAML and TOML data files are not supported.
+YAML and TOML data files are not supported: AstroAdmin refuses to open or
+save them. The same goes for an object read through `file()`'s `parser` option.
 
 ## Startup errors
 

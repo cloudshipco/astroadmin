@@ -19,6 +19,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { linkNodeModules } from './link-node-modules.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-cli-dev-'));
@@ -31,17 +32,7 @@ function writeFile(root, relativePath, content) {
   fs.writeFileSync(fullPath, content);
 }
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { astroDevPortFor, DEFAULT_ASTRO_PORT } = await import('../server/config.js');
 
@@ -149,9 +140,7 @@ http.createServer((req, res) => res.end('fake astro')).listen(port, 'localhost')
       spawnSync('bun', ['--no-install', '--bun', path.join(repoRoot, 'node_modules/astro/bin/astro.mjs'), 'dev', 'stop'], { cwd: siteDir, env: { ...process.env, ASTRO_DEV_BACKGROUND: '' }, encoding: 'utf-8' });
     }
   });
-
-  console.log('='.repeat(40));
-  console.log(`\n📊 ${passed} checks passed.\n`);
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
+finish();

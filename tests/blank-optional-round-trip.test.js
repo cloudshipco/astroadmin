@@ -41,26 +41,29 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const childZod = process.argv[2] === '--zod' ? Number(process.argv[3]) : null;
 // The renderer this is compared against: before the block rule was narrowed.
 const BASE_COMMIT = process.env.BLANK_OPTIONAL_BASE || '9ef8871';
 
+const { check, finish } = createChecker();
+
 if (childZod === null) {
-  let failed = 0;
   for (const zodVersion of [4, 3]) {
-    const result = spawnSync(process.execPath, [import.meta.path, '--zod', String(zodVersion)], { encoding: 'utf8', env: { ...process.env } });
-    process.stdout.write(result.stdout);
-    process.stderr.write(result.stderr);
-    if (result.status !== 0) failed++;
+    check(`zod ${zodVersion}: its checks, above, all passed`, () => {
+      const result = spawnSync(process.execPath, [import.meta.path, '--zod', String(zodVersion)], { encoding: 'utf8', env: { ...process.env } });
+      process.stdout.write(result.stdout);
+      process.stderr.write(result.stderr);
+      assert.equal(result.status, 0, `exit ${result.status} ${result.signal ?? ''}`);
+    });
   }
-  console.log(failed === 0 ? '\n📊 zod 4 and zod 3 passed.' : `\n📊 ${failed} of 2 zod versions FAILED.`);
-  process.exit(failed === 0 ? 0 : 1);
+  finish();
+  process.exit(process.exitCode ?? 0);
 }
 
 const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `aa-blank-optional-zod${childZod}-`)));
-let passed = 0;
 try {
   const projectRoot = path.join(tmpRoot, 'site');
   process.env.ASTROADMIN_PROJECT_ROOT = projectRoot;
@@ -286,7 +289,7 @@ export const collections = {
       const current = await savedBy('current', scenario);
       const mutant = await savedBy('mutant', scenario);
       let expected = head.text;
-      try {
+      check(`[zod ${childZod}] ${scenario}: the base renderer's bytes${DELIBERATE[scenario] ? ` (${DELIBERATE[scenario].length} deliberate change(s))` : ''}`, () => {
         if (scenario === 'nothing edited') {
           assert.equal(head.text, STORED_TEXT, 'control: the base writes an unedited entry back byte for byte');
         }
@@ -307,29 +310,18 @@ export const collections = {
         assert.equal(current.text, expected, DELIBERATE[scenario]
           ? "this checkout must write the base renderer's file with only the deliberate changes"
           : "this checkout must write the base renderer's file");
-        passed++;
-        console.log(`✅ [zod ${childZod}] ${scenario}: the base renderer's bytes${DELIBERATE[scenario] ? ` (${DELIBERATE[scenario].length} deliberate change(s))` : ''}`);
-      } catch (error) {
-        console.error(`❌ [zod ${childZod}] ${scenario}\n   ${error.message.split('\n').join('\n   ')}`);
-        process.exitCode = 1;
-      }
+      });
       if (mutant.text !== expected) mutantDiffered++;
     }
 
-    try {
+    check(`[zod ${childZod}] instrument: the unconditional-drop mutant is told apart`, () => {
       assert.ok(mutantMade, 'the mutant could not be made: the block exemption in cleanEmptyValues is not there once');
       assert.ok(mutantDiffered > 0, 'the unconditional-drop mutant wrote the base renderer\'s bytes in every scenario: the comparison cannot see the difference');
-      passed++;
-      console.log(`✅ [zod ${childZod}] instrument: the unconditional-drop mutant is told apart (${mutantDiffered} scenario(s))`);
-    } catch (error) {
-      console.error(`❌ [zod ${childZod}] instrument\n   ${error.message}`);
-      process.exitCode = 1;
-    }
+    });
   } finally {
     server.close();
   }
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
-console.log(`[zod ${childZod}] ${passed} checks passed${process.exitCode ? ', some FAILED' : ''}.`);
-process.exit(process.exitCode || 0);
+finish();

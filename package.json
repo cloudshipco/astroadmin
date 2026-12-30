@@ -1,6 +1,6 @@
 {
   "name": "astroadmin",
-  "version": "1.12.3",
+  "version": "1.13.0",
   "description": "The git-native CMS for Astro — auto-generates an editing UI from your content collection Zod schemas; publish = git push",
   "type": "module",
   "main": "server/index.js",
@@ -23,6 +23,7 @@
     "watch:css": "tailwindcss -i ./ui/input.css -o ./ui/styles.css --watch",
     "test": "bun tests/run-unit.js",
     "test:unit": "bun tests/run-unit.js",
+    "test:slow": "bun tests/run-unit.js --slow",
     "test:db": "rm -rf /tmp/aa-unit-cs /tmp/aa-unit-loader; mkdir -p /tmp/aa-unit-cs /tmp/aa-unit-loader; ASTROADMIN_PROJECT_ROOT=/tmp/aa-unit-cs ASTROADMIN_DB=/tmp/aa-unit-cs/content.db bun tests/content-store.test.js && ASTROADMIN_PROJECT_ROOT=/tmp/aa-unit-loader ASTROADMIN_DB=/tmp/aa-unit-loader/content.db bun tests/loader.test.js && bun tests/schema-parser-db.test.js"
   },
   "keywords": [
@@ -90,10 +91,12 @@
     "loader/index.js",
     "loader/open-db.js",
     "integration/index.js",
+    "integration/library-images-plugin.js",
     "integration/preview-route.astro",
     "components/CmsImage.astro",
     "components/CmsVideo.astro",
     "components/cms-video-client.js",
+    "components/library-images.js",
     "components/site-files.js",
     "components/crop.js",
     "components/image-service.js",

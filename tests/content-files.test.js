@@ -19,6 +19,7 @@ import fsSync from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 // Must be set before config loads, hence the dynamic imports below.
 const tmpRoot = fsSync.mkdtempSync(path.join(os.tmpdir(), 'aa-files-'));
@@ -45,20 +46,8 @@ const { config } = await import('../server/config.js');
 
 const CONTENT_DIR = config.paths.content;
 
-let passed = 0;
-// Failure sentinel: already reported by check(), just unwinds to the outer
-// catch so the finally cleanup still runs (process.exit would skip it).
-class CheckFailed extends Error {}
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.message}`);
-    throw new CheckFailed(name);
-  }
-}
+// Later checks use what earlier ones wrote, so the first failure ends the file.
+const { check, finish } = createChecker({ stopAtFailure: true });
 
 try {
 
@@ -163,14 +152,7 @@ await check('delete removes the file and is idempotent-guarded', async () => {
   await assert.rejects(() => deleteContent('pages', 'about', null), /not found/i, 'second delete rejects');
 });
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
-
-} catch (error) {
-  if (!(error instanceof CheckFailed)) {
-    console.error(`❌ Test setup failed\n   ${error.stack || error.message}`);
-  }
-  process.exitCode = 1;
 } finally {
   fsSync.rmSync(tmpRoot, { recursive: true, force: true });
 }
+finish();

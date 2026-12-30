@@ -33,6 +33,7 @@ import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-git-nested-')));
 const markers = path.join(tempRoot, 'markers');
@@ -71,18 +72,7 @@ function newRepo(name) {
   return dir;
 }
 
-let passed = 0;
-let failed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    failed++;
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-  }
-}
+const { check, finish } = createChecker();
 
 // The app (section 2b) serves the submodule site; config.js reads this on import.
 process.env.ASTROADMIN_PROJECT_ROOT = path.join(tempRoot, 'sub-site');
@@ -221,7 +211,7 @@ try {
   });
   await check("the publish fetch does not recurse into a submodule's repository", async () => {
     const remoteHead = git(subRemote, 'rev-parse', 'main');
-    await commitInCheckout(createGitClient(configFor(fetchSite, { allowLocalRemote: true })), null, { rebase: () => true });
+    await commitInCheckout(configFor(fetchSite), createGitClient(configFor(fetchSite, { allowLocalRemote: true })), null, { rebase: () => true, pushes: true });
     assert.equal(git(fetchSite, 'rev-parse', 'FETCH_HEAD'), remoteHead, 'positive control: the fetch ran');
     assert.equal(ran('submodule-upload-pack'), false, "the submodule's uploadpack ran");
   });
@@ -372,7 +362,7 @@ export const collections = {
       const client = createGitClient(nestedConfig);
       const outcome = route === 'publish'
         ? await pushIfAstroAccepts(nestedConfig, client, { commit: commitPaths(client) })
-        : await commitInCheckout(client, commitPaths(client));
+        : await commitInCheckout(nestedConfig, client, commitPaths(client));
       assert.equal(outcome.blocked, true, JSON.stringify(outcome));
       assert.equal(outcome.blockedReason, 'submodules');
       assert.equal(outcome.commitResult, null);
@@ -390,12 +380,7 @@ export const collections = {
     assert.equal(git(nestedRemote, 'show', 'main:src/content/a.md'), 'a (the commit route)');
     assert.equal(git(nestedSite, 'ls-tree', '-r', 'HEAD').includes('160000'), false);
   });
-
-  console.log(`\n📊 ${passed} passed, ${failed} failed.`);
-} catch (error) {
-  console.error(error);
-  failed++;
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
-process.exitCode = failed > 0 ? 1 : 0;
+finish();

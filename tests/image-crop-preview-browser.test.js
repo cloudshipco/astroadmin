@@ -47,6 +47,7 @@ import os from 'os';
 import path from 'path';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const fixtures = path.join(repoRoot, 'tests/fixtures/video');
@@ -147,17 +148,7 @@ async function waitUntil(predicate, what, timeoutMs = 5000) {
   throw new Error(typeof what === 'function' ? what() : what);
 }
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const { createServer } = await import('../server/index.js');
 const { app } = await createServer();
@@ -504,6 +495,10 @@ try {
     const cell = modal.locator('.image-library-item[data-url="/images/photo.png"]');
     await cell.scrollIntoViewIfNeeded();
     const { left, centre, right } = edges(innerRect(await measure('.image-library-item[data-url="/images/photo.png"]', 'img')));
+    // Near the top: this cell is the selected one, with a tick at its centre.
+    const cellBox = await cell.boundingBox();
+    const sampleY = cellBox.y + cellBox.height / 5;
+    for (const point of [left, centre, right]) point.y = sampleY;
     for (const [name, point] of Object.entries({ left, centre, right })) {
       const onCell = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.image-library-item')?.dataset.url, [point.x, point.y]);
       assert.equal(onCell, '/images/photo.png', `${name} point is on the cell`);
@@ -669,4 +664,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
+finish();

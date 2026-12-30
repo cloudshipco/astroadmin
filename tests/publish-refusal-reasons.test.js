@@ -28,6 +28,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-refusal-reasons-')));
@@ -112,6 +113,9 @@ const { checkRefusalBody } = await import('../server/api/publish.js');
 const { describeRefusedEntries } = await import('../server/utils/build-failure.js');
 const { getConfig } = await import('../server/config.js');
 
+// Made before the capture below, so its lines are printed, not captured.
+const { check, skip, finish } = createChecker();
+
 // The server log: what the app writes, kept for the positive controls.
 const serverLog = [];
 for (const level of ['log', 'warn', 'error']) {
@@ -123,18 +127,6 @@ for (const level of ['log', 'warn', 'error']) {
 }
 const report = (line) => process.stdout.write(`${line}\n`);
 
-let passed = 0;
-let skipped = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    report(`✅ ${name}`);
-  } catch (error) {
-    report(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
 
 // What must never reach the body: the server's directories, and Astro's text.
 const FORBIDDEN = [scratch, 'aa-refusal-reasons-', 'astroadmin-check-', os.tmpdir(), fs.realpathSync(os.tmpdir()),
@@ -181,6 +173,7 @@ try {
     assert.equal(entry.issues.length, 1, JSON.stringify(entry.issues));
     assert.equal(entry.issues[0].path, 'link');
     assert.deepEqual(entry.issues[0].accepted, ['/home/about', '/home/contact'], 'the accepted values survive whole');
+    assert.equal(entry.issues[0].plain, 'must be one of: “/home/about”, “/home/contact”');
     assert.ok(body.check.output.includes('/home/about'), body.check.output);
     assert.ok(body.check.output.includes('pages/about'), body.check.output);
   });
@@ -201,9 +194,7 @@ try {
       assert.match(body.check.problems[0].message, /MDX entry has a syntax error/);
     });
   } else {
-    skipped++;
-    report('⚠️  SKIPPED (iii) the real MDX build: @astrojs/mdx is not installed in this checkout. '
-      + 'tests/build-failure.test.js reads a captured Astro 7 MDX failure instead.');
+    skip('(iii) the real MDX build', '@astrojs/mdx is not installed here; build-failure reads a captured failure instead');
   }
 
   await check('(iv) invalid frontmatter YAML: the sentence, the entry, and our parser\'s line', async () => {
@@ -221,7 +212,7 @@ try {
     const body = await refuse('locale', { 'src/content/pages/home.fr.md': '---\nheading: Accueil\n---\n' });
     assert.deepEqual(entriesOf(body), [{
       collection: 'pages', slug: 'home', locale: 'fr', editable: true,
-      issues: [{ path: 'title', message: entriesOf(body)[0].issues[0].message }],
+      issues: [{ path: 'title', message: entriesOf(body)[0].issues[0].message, plain: 'is required' }],
     }]);
   });
 
@@ -397,10 +388,7 @@ export default { integrations: [{ name: 'gen', hooks: { 'astro:config:setup': ({
     assert.deepEqual(body.check.problems.map((problem) => problem.code), ['InvalidContentEntryDataError'], 'the sentence still says what is wrong');
     assert.deepEqual(entriesOf(body), [], 'negative control: the generated file is not a committed entry');
   });
-
-  report('='.repeat(40));
-  report(`\n📊 ${passed} checks passed${skipped ? `, ${skipped} SKIPPED (see above)` : ''}.\n`);
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
-process.exit(process.exitCode || 0);
+finish();

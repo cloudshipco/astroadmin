@@ -125,6 +125,12 @@ const defaultConfig = {
   // this project is supposed to avoid.
   collectionOrder: ['pages'],
 
+  // Collections that hold exactly one entry (settings, a banner): no second
+  // entry can be added and the one there cannot be deleted. A file()
+  // collection whose schema pins its id (`id: z.literal('site-settings')`)
+  // needs no listing (server/utils/singletons.js).
+  singletons: [],
+
   // Public/production site origin (browser-facing), e.g. https://example.com.
   // Optional. When set, the editor offers a "View live site" link and, after a
   // Publish, polls this origin to detect when the change is actually live
@@ -136,8 +142,12 @@ const defaultConfig = {
   // (image.service.entrypoint: 'astroadmin/image-service' in astro.config),
   // since a crop stored for a site that cannot apply it would never show.
   // A focal point needs no opt-in (CmsImage applies it as object-position).
+  // `stripLocation` removes where a photo or video was taken, camera serial
+  // numbers and the owner's name from uploads, and from new or changed media
+  // before a publish (utils/media-metadata.js).
   images: {
     crop: false,
+    stripLocation: true,
   },
 
   // Build commands (/bin/sh command lines run in the site's directory). Null

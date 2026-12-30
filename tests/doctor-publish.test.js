@@ -15,11 +15,17 @@ import express from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aa-doctor-publish-'));
 const remoteDir = path.join(tempRoot, 'remote.git');
 const projectRoot = path.join(tempRoot, 'site');
+// The checks' temporary directories go in this test's own folder: in the
+// shared one, another process's publish check looks like a leftover (#63).
+const checkTmpDir = path.join(tempRoot, 'tmp');
+fs.mkdirSync(checkTmpDir);
+process.env.TMPDIR = checkTmpDir;
 
 // Must be set before config loads, hence the dynamic imports below.
 process.env.ASTROADMIN_PROJECT_ROOT = projectRoot;
@@ -97,19 +103,9 @@ const { checkHeadWithAstro } = await import('../server/utils/astro-check.js');
 const { getConfig } = await import('../server/config.js');
 const { default: doctorRouter, getLatestDoctorResult, recordDoctorAfterCheck, resetLatestDoctorResult, outDirFor } = await import('../server/doctor/editor.js');
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
-const checkDirsNow = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('astroadmin-check-')).sort();
+const checkDirsNow = () => fs.readdirSync(checkTmpDir).filter((name) => name.startsWith('astroadmin-check-'));
 
 try {
   console.log('\n🧪 doctor: the editor scans the publish check\'s build\n' + '='.repeat(40));
@@ -124,7 +120,6 @@ try {
 
   await check('a publish records the coverage of the commit it built', async () => {
     resetLatestDoctorResult();
-    const checkDirsBefore = checkDirsNow();
     writeFile(projectRoot, 'src/content/pages/home.md', '---\ntitle: Example home\nheadline: Welcome to the example site\nblurb: Everything here is an example of something else.\n---\n');
     const res = createJsonResponse();
     await publishHandler({ body: { message: 'Content update' } }, res);
@@ -139,15 +134,16 @@ try {
     assert.ok(result.durationMs < 3000, `the scan took ${result.durationMs} ms`);
     assert.ok(result.results.some((item) => item.id === 'click-to-edit-coverage' && item.severity === 'warn'));
     assert.ok(result.results.every((item) => !('data' in item)), 'the long per-entry lists stay out of the stored result');
-    assert.deepEqual(checkDirsNow(), checkDirsBefore, 'the check\'s temp dir is still deleted');
+    assert.deepEqual(checkDirsNow(), [], 'the check\'s temp dir is still deleted');
   });
 
   await check('GET /api/doctor/latest serves the recorded result', async () => {
     const app = express();
     app.use('/api/doctor', doctorRouter);
-    const server = app.listen(4471);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
     try {
-      const response = await fetch('http://127.0.0.1:4471/api/doctor/latest');
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/doctor/latest`);
       const body = await response.json();
       assert.equal(body.success, true);
       assert.equal(body.result.coverage.covered, 1);
@@ -173,10 +169,11 @@ try {
 
   await check('a scan stuck in a synchronous loop is cut off at its cap, the hook returns, and cleanup runs', async () => {
     resetLatestDoctorResult();
-    const checkDirsBefore = checkDirsNow();
     let hookMs = null;
+    let checkDirsDuring = [];
     const result = await checkHeadWithAstro(fullConfig, {
       onBuilt: async (build) => {
+        checkDirsDuring = checkDirsNow();
         const hookStartedAt = Date.now();
         await recordDoctorAfterCheck(fullConfig, build, { timeoutMs: 300, scanScript: busyScan });
         hookMs = Date.now() - hookStartedAt;
@@ -186,7 +183,8 @@ try {
     assert.equal(getLatestDoctorResult().status, 'unavailable', JSON.stringify(getLatestDoctorResult()));
     assert.match(getLatestDoctorResult().reason, /300 ms/);
     assert.ok(hookMs !== null && hookMs < 300 + 700, `the hook took ${hookMs} ms against a 300 ms cap`);
-    assert.deepEqual(checkDirsNow(), checkDirsBefore, 'the check\'s worktree was cleaned up');
+    assert.equal(checkDirsDuring.length, 1, 'the check\'s temp dir is in the folder looked at (control)');
+    assert.deepEqual(checkDirsNow(), [], 'the check\'s worktree was cleaned up');
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(isRunning(busyScan), false, 'the stuck scan was killed');
   });
@@ -305,5 +303,4 @@ process.stdout.write('\\nASTROADMIN_DOCTOR_RESULT ' + JSON.stringify({ ok: { cov
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }
 
-console.log('='.repeat(40));
-console.log(`\n📊 ${passed} checks passed.\n`);
+finish();

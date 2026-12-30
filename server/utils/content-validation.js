@@ -20,13 +20,21 @@ import { loadSchemas } from './collections.js';
 import { readContent } from './content.js';
 import { parseFrontmatter } from './content-format.js';
 import { IMAGE_MARKER } from './schema-parser.js';
+import { askSchema } from './ask-schema.js';
+import { findIssues } from './issue-sentences.js';
+import { fileLoaderItems } from './file-loader-items.js';
+
+export { fileLoaderItems };
 
 /**
  * Validation outcome for one entry.
  * @typedef {Object} EntryValidation
  * @property {'valid'|'invalid'|'unchecked'} status - 'unchecked' means no
  *   schema could be applied (unknown collection, or the schemas failed to load)
- * @property {Array<{path: string, message: string}>} issues - empty unless invalid
+ * @property {Array<{path: string, message: string, plain?: string, accepted?: string[]}>} issues -
+ *   empty unless invalid. `message` is the schema's; `plain` is there only
+ *   when zod worded it, and is what to show instead: the rest of a sentence
+ *   that starts with the field's name (issue-sentences.js)
  * @property {string} [reason] - why an entry is 'unchecked'
  */
 
@@ -152,8 +160,9 @@ function acceptedValues(issue) {
  * A zod issue as the editor sees it. Formatting never aborts validation: an
  * issue whose accepted values cannot be read is reported without them.
  */
-function describeIssue(issue) {
+function describeIssue({ issue, plain }) {
   const described = { path: formatIssuePath(issue.path || []), message: String(issue.message) };
+  if (plain) described.plain = plain;
   try {
     const accepted = acceptedValues(issue);
     if (accepted) described.accepted = accepted;
@@ -180,10 +189,7 @@ export async function validateAgainstSchema(collectionSchema, data) {
     return { status: 'valid', issues: [] };
   }
 
-  const result = await zodSchema.safeParseAsync(data);
-  const issues = result.success
-    ? []
-    : result.error.issues.map(describeIssue);
+  const issues = (await findIssues(zodSchema, data)).map(describeIssue);
 
   const emptyImages = [];
   findEmptyRequiredImages(collectionSchema.schema, data, [], emptyImages);
@@ -221,7 +227,9 @@ function parseFieldPath(candidate) {
       segments.push(match[1]);
       expectName = false;
     } else if (match[2] !== undefined) {
-      if (expectName) return null;
+      // An entry that is itself a list starts at an item: `[0].blocks[1].note`.
+      if (expectName && segments.length > 0) return null;
+      expectName = false;
       segments.push(Number(match[2]));
     } else {
       if (expectName) return null;
@@ -263,7 +271,7 @@ function withoutBlanks(data, removals) {
 
 /** The formatted paths of every issue the site's zod finds in `data`. */
 async function issuePathsOf(zodSchema, data) {
-  const result = await zodSchema.safeParseAsync(data);
+  const result = await askSchema(zodSchema, data);
   return new Set(result.success ? [] : result.error.issues.map((issue) => formatIssuePath(issue.path || [])));
 }
 
@@ -358,27 +366,6 @@ export function findImageFields(node, value, issuePath = [], found = []) {
     }
   }
   return found;
-}
-
-/**
- * A file() collection's items as Astro's file loader reads them: an array's
- * items by `(id ?? slug)` as a string (an item without one is skipped), an
- * object's by key (except a string `$schema`), each with its data as written.
- * @param {*} parsed - the file's parsed content
- * @returns {Array<{id: string, data: *}>}
- */
-export function fileLoaderItems(parsed) {
-  if (Array.isArray(parsed)) {
-    return parsed
-      .map((item) => ({ id: (item?.id ?? item?.slug)?.toString(), data: item }))
-      .filter((item) => typeof item.id === 'string' && item.id !== '');
-  }
-  if (parsed && typeof parsed === 'object') {
-    return Object.entries(parsed)
-      .filter(([id, item]) => !(id === '$schema' && typeof item === 'string'))
-      .map(([id, data]) => ({ id, data }));
-  }
-  return [];
 }
 
 /**

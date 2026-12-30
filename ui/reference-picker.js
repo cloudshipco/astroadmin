@@ -162,7 +162,9 @@ async function loadEntries(excludeIds = []) {
       renderEntries(list, empty);
     } else {
       console.error('Failed to load entries:', data.error);
-      list.innerHTML = '<p class="text-red-500">Failed to load items</p>';
+      // A refusal (400) says why in our own words: a file not editable here.
+      const reason = response.status === 400 && data.message ? data.message : 'Failed to load items';
+      list.innerHTML = `<p class="text-red-500">${escapeHtml(reason)}</p>`;
     }
   } catch (error) {
     console.error('Error loading entries:', error);

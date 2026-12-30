@@ -14,8 +14,10 @@
  *   wider than posterWidth; an external poster stays as it is;
  * - an empty src renders nothing; a /images/ video with no file fails the
  *   build naming the value, and so does a missing poster (also one with a
- *   `?query` or `#fragment`, which is not part of the file but stays on the
- *   URL, also after optimising);
+ *   `?query` or `#fragment`, which is not part of the file: it stays on a
+ *   video's URL and is dropped from an optimised poster's);
+ * - with the astroadmin() integration, /_astro/ holds no original of a
+ *   public/images picture, a rendered poster's or not (#91);
  * - symlinks: `public/images` itself a link to a shared folder outside the
  *   site (releases/N/public/images -> /srv/shared/images) builds, while a
  *   FILE that is a link out of public/ and its own folder still fails.
@@ -43,18 +45,14 @@ import net from 'net';
 import sharp from 'sharp';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const fixtures = path.join(repoRoot, 'tests/fixtures/video');
 const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aa-cms-video-packed-')));
 const siteDir = path.join(workDir, 'site');
 
-let passed = 0;
-async function check(name, fn) {
-  await fn();
-  passed += 1;
-  console.log(`  ok  ${name}`);
-}
+const { check, finish } = createChecker();
 
 function run(command, args, cwd, envOverrides = {}) {
   const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', ...envOverrides };
@@ -401,14 +399,31 @@ import CmsVideo from 'astroadmin/components/CmsVideo.astro';
   });
   writeSiteFile('src/pages/index.astro', goodPage);
 
-  await check('a local poster with a ?query is found and optimised, and keeps the query', () => {
+  await check('a local poster with a ?query is found and optimised, and its hashed URL drops the query', () => {
     writeSiteFile('src/pages/index.astro', page('<CmsVideo src="/images/hero.mp4" poster="/images/still.png?v=2" id="a" />'));
     const built = buildSite();
     assert.strictEqual(built.status, 0, built.output);
     const builtHtml = fs.readFileSync(path.join(siteDir, 'dist', 'index.html'), 'utf8');
-    assert.match(builtHtml, /poster="\/_astro\/[^"?]+\.webp\?v=2"/, builtHtml.match(/<video\b[^>]*>/)?.[0]);
+    assert.match(builtHtml, /poster="\/_astro\/[^"?]+\.webp"/, builtHtml.match(/<video\b[^>]*>/)?.[0]);
   });
   writeSiteFile('src/pages/index.astro', goodPage);
+
+  await check('with the integration, no original of a poster or of an unused picture is under _astro/ (#91)', () => {
+    const astroFiles = () => fs.readdirSync(path.join(siteDir, 'dist', '_astro'));
+    const isOriginal = (name) => ['still.png', 'spare.png'].some((original) =>
+      fs.readFileSync(path.join(siteDir, 'public/images', original)).equals(fs.readFileSync(path.join(siteDir, 'dist/_astro', name))));
+    const plainConfig = fs.readFileSync(path.join(siteDir, 'astro.config.mjs'), 'utf8');
+    assert.strictEqual(buildSite().status, 0);
+    assert.strictEqual(astroFiles().filter(isOriginal).length, 2, `control: without it both ship: ${astroFiles()}`);
+    const poster = () => fs.readFileSync(path.join(siteDir, 'dist', fs.readFileSync(path.join(siteDir, 'dist/index.html'), 'utf8').match(/poster="(\/_astro\/[^"]+\.webp)"/)[1]));
+    const posterWithout = poster();
+    writeSiteFile('astro.config.mjs', "import { defineConfig } from 'astro/config';\nimport astroadmin from 'astroadmin/integration';\nexport default defineConfig({ integrations: [astroadmin()] });\n");
+    const built = buildSite();
+    assert.strictEqual(built.status, 0, built.output);
+    assert.deepStrictEqual(astroFiles().filter(isOriginal), []);
+    assert.ok(poster().equals(posterWithout), 'the optimised poster is the same file');
+    writeSiteFile('astro.config.mjs', plainConfig);
+  });
 
   // A common deploy layout keeps uploads outside each release:
   // releases/N/public/images -> /srv/shared/images. A symlinked FOLDER is the
@@ -467,6 +482,7 @@ import CmsVideo from 'astroadmin/components/CmsVideo.astro';
   writeSiteFile('astro.config.mjs', "import { defineConfig } from 'astro/config';\nexport default defineConfig({ vite: { server: { hmr: false } } });\n");
   writeSiteFile('src/pages/index.astro', goodPage);
   writeSiteFile('src/pages/late.astro', page('<CmsVideo src="/images/late.webm" poster="/images/late-still.png" id="late" />'));
+  writeSiteFile('src/pages/suffix.astro', page('<CmsVideo src="/images/loop.webm" poster="/images/still.png?v=2" id="suffix" />'));
   const astroBin = path.relative(workDir, path.join(siteDir, 'node_modules/astro/bin/astro.mjs'));
   const rootArgs = ['--root', path.relative(workDir, siteDir)];
   const port = await new Promise((resolve) => {
@@ -513,16 +529,23 @@ import CmsVideo from 'astroadmin/components/CmsVideo.astro';
       assert.match(lateHtml, /poster="\/images\/late-still\.png"/, lateHtml.slice(0, 1500));
       assert.doesNotMatch(devOutput, /names a local file/, 'no missing-file error');
     });
+    await check('in astro dev, a poster with a ?query is an image the dev server serves', async () => {
+      const suffixHtml = await (await fetch(`http://127.0.0.1:${port}/suffix`)).text();
+      const poster = suffixHtml.match(/poster="([^"]+)"/)?.[1].replace(/&amp;|&#38;/g, '&');
+      assert.ok(poster?.startsWith('/_image?'), `optimised by the dev endpoint: ${poster}`);
+      const response = await fetch(`http://127.0.0.1:${port}${poster}`);
+      assert.strictEqual(response.status, 200, `${poster}\n${devOutput.slice(-1500)}`);
+      assert.strictEqual(response.headers.get('content-type'), 'image/webp', poster);
+    });
     await browser.close();
     browser = undefined;
   } finally {
     dev.kill();
     spawnSync('node', [astroBin, 'dev', 'stop', ...rootArgs], { cwd: workDir, encoding: 'utf8' });
   }
-
-  console.log(`\n${passed} passed`);
 } finally {
   await browser?.close();
   server?.stop(true);
   fs.rmSync(workDir, { recursive: true, force: true });
 }
+finish();

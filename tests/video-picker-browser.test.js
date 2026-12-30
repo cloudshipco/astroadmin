@@ -21,6 +21,7 @@ import os from 'os';
 import path from 'path';
 import { chromium } from 'playwright-core';
 import { launchChromium } from './chromium-path.js';
+import { createChecker } from './helpers/check.js';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const fixtures = path.join(repoRoot, 'tests/fixtures/video');
@@ -54,17 +55,7 @@ writeProjectFile(HOME_FILE, HOME_TEXT);
 writeProjectFile('public/images/still.png', Buffer.from('89504e470d0a1a0a', 'hex'));
 writeProjectFile('public/images/waves.webm', fs.readFileSync(path.join(fixtures, 'clip.webm')));
 
-let passed = 0;
-async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`✅ ${name}`);
-  } catch (error) {
-    console.error(`❌ ${name}\n   ${error.stack || error.message}`);
-    process.exitCode = 1;
-  }
-}
+const { check, finish } = createChecker();
 
 const homeText = () => fs.readFileSync(path.join(projectRoot, HOME_FILE), 'utf8');
 
@@ -236,4 +227,4 @@ try {
   server.close();
   fs.rmSync(projectRoot, { recursive: true, force: true });
 }
-console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
+finish();

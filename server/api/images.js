@@ -8,9 +8,11 @@ import multer from 'multer';
 import os from 'os';
 import path from 'path';
 import fs from 'fs/promises';
-import { config } from '../config.js';
+import { config, getConfig } from '../config.js';
 import { loadSchemas } from '../utils/collections.js';
 import { withCheckoutWrite } from '../utils/checkout-lock.js';
+import { cleanMedia } from '../utils/media-metadata.js';
+import { installFile } from '../utils/partial-files.js';
 import { isPlainObject } from '../utils/plain-object.js';
 import { CROP_SIDES, parseCrop } from '../../components/crop.js';
 import {
@@ -439,16 +441,28 @@ async function uploadDirectory(req) {
 // the body streams in. Only a complete file is installed into the checkout
 // (installUpload, under a checkout hold), so a publish can never commit half
 // an image, and a client that disconnects leaves nothing in the site. The
-// folder is removed when the response closes, however the request ended
+// folder is removed when the route is done with the file, or when the response
+// closes if the file never got that far, however the request ended
 // (multer removes a partial file on abort, but not the folder).
 const storage = multer.diskStorage({
   destination: async (req, file, cb) => {
     try {
       const stagingDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'astroadmin-upload-'));
+      // Once only: two removals of one folder at once can fail with EFAULT
+      // under Bun, and an unhandled rejection ends the server (#95).
+      let removal = null;
       const removeStaging = () => {
-        fs.rm(stagingDirectory, { recursive: true, force: true }).catch(() => {});
+        removal ??= fs.rm(stagingDirectory, { recursive: true, force: true }).catch((error) => {
+          console.error('Temporary upload folder not removed:', error);
+        });
+        return removal;
       };
-      req.res.once('close', removeStaging);
+      req.removeUploadStaging = removeStaging;
+      // Not under the route's feet: once it is reading the file, its own
+      // `finally` removes the folder, whenever the client went away.
+      req.res.once('close', () => {
+        if (!req.uploadBeingStored) removeStaging();
+      });
       // Bun's node:http does not always emit the response's 'close' when the
       // client abandons the body. The request's 'close' also fires once a
       // complete body has been read, before the file is installed, so it only
@@ -532,6 +546,31 @@ async function refuseUpload(file) {
   if (refusal || mediaKindOf(file.filename) !== 'video') return refusal;
   const isVideo = await isVideoContainer(file.path, path.extname(file.filename).toLowerCase());
   return isVideo ? null : 'That file is not an MP4 or WebM video';
+}
+
+const LOCATION_REFUSAL = {
+  image: 'This photo records where it was taken, and that could not be removed. '
+    + 'Export a new copy without the location, then upload that',
+  video: 'This video records where it was taken, and that could not be removed. '
+    + 'Export a new copy without the location, then upload that',
+};
+
+/**
+ * Remove where a complete upload was taken, the camera's serial numbers and
+ * its owner's name while it is still in its temporary folder, so none of it
+ * reaches the checkout or git (#105). A file with none of those is left byte
+ * for byte, and so is one we cannot read that shows no sign of a location.
+ * @returns {Promise<{refusal: string|null, cleaned: Buffer|null}>} why the
+ *   upload is refused, if it is; the bytes to store in place of the uploaded
+ *   ones, if anything was removed
+ */
+async function cleanUpload(file) {
+  if ((await getConfig()).images?.stripLocation === false) return { refusal: null, cleaned: null };
+  const { status, buffer, removed } = cleanMedia(await fs.readFile(file.path));
+  if (status === 'location-left') return { refusal: LOCATION_REFUSAL[mediaKindOf(file.filename)], cleaned: null };
+  if (status !== 'cleaned') return { refusal: null, cleaned: null };
+  console.log(`Removed private metadata (${removed.join(', ')}) from ${file.filename}`);
+  return { refusal: null, cleaned: buffer };
 }
 
 /**
@@ -619,26 +658,19 @@ router.get('/', async (req, res) => {
  * Upload a new image
  */
 /**
- * Move a complete upload from its temporary folder into the site: copied to a
- * hidden name beside its destination, then renamed (the temporary folder can
- * be on another filesystem, where a rename fails), all inside a checkout hold.
+ * Move a complete upload from its temporary folder into the site, in one step
+ * (installFile: that folder can be on another filesystem), inside a checkout
+ * hold. `cleaned`, when there is one, is stored instead of the uploaded bytes.
  */
-async function installUpload(uploadedPath, directory, filename) {
+async function installUpload(uploadedPath, directory, filename, cleaned) {
   const targetPath = path.join(directory, filename);
   await assertImageInside(directory, targetPath);
-  const partialPath = path.join(directory, `.${filename}.uploading`);
-  await withCheckoutWrite(async () => {
-    try {
-      await fs.copyFile(uploadedPath, partialPath, fs.constants.COPYFILE_EXCL);
-      await fs.rename(partialPath, targetPath);
-    } catch (error) {
-      await fs.rm(partialPath, { force: true });
-      throw error;
-    }
-  });
+  await withCheckoutWrite(() => installFile(config.paths.projectRoot, targetPath, (partialPath) => (
+    cleaned ? fs.writeFile(partialPath, cleaned) : fs.copyFile(uploadedPath, partialPath))));
 }
 
 router.post('/', upload, async (req, res, next) => {
+  req.uploadBeingStored = true;
   try {
     if (!req.file) {
       return res.status(400).json({
@@ -647,11 +679,14 @@ router.post('/', upload, async (req, res, next) => {
       });
     }
 
-    const refusal = await refuseUpload(req.file);
+    const wrongFile = await refuseUpload(req.file);
+    if (wrongFile) return res.status(400).json({ success: false, error: wrongFile });
+    const { refusal, cleaned } = await cleanUpload(req.file);
     if (refusal) return res.status(400).json({ success: false, error: refusal });
+    const size = cleaned ? cleaned.length : req.file.size;
 
     try {
-      await installUpload(req.file.path, await uploadDirectory(req), req.file.filename);
+      await installUpload(req.file.path, await uploadDirectory(req), req.file.filename, cleaned);
     } catch (error) {
       // As when multer wrote into the site: the error middleware words a
       // refusal (a folder outside the project) and a storage failure.
@@ -670,8 +705,8 @@ router.post('/', upload, async (req, res, next) => {
         url: imageUrl,
         source: imageField ? 'assets' : 'uploads',
         kind: mediaKindOf(req.file.filename),
-        size: req.file.size,
-        sizeFormatted: formatFileSize(req.file.size),
+        size,
+        sizeFormatted: formatFileSize(size),
         mimetype: req.file.mimetype,
       },
     });
@@ -683,7 +718,7 @@ router.post('/', upload, async (req, res, next) => {
       message: 'The image could not be saved; see the server log.',
     });
   } finally {
-    if (req.file) await fs.rm(path.dirname(req.file.path), { recursive: true, force: true });
+    await req.removeUploadStaging?.();
   }
 });
 

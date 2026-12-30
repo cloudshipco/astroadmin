@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { goToField } from '../ui/content-problems.js';
+import { createChecker } from './helpers/check.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(path.join(dir, '../ui/dashboard.js'), 'utf8');
@@ -23,8 +24,7 @@ const src = readFileSync(path.join(dir, '../ui/dashboard.js'), 'utf8');
 const fnSrc = src.match(/function focusEditorField\(field\) \{[\s\S]*?\n\}/)?.[0];
 assert.ok(fnSrc, 'focusEditorField not found in dashboard.js');
 
-let passed = 0;
-function check(name, fn) { fn(); console.log(`✅ ${name}`); passed++; }
+const { check, finish } = createChecker();
 
 // Build a fake form holding one control inside a .form-group and run the
 // function with globals stubbed. Returns what got scrolled / focused / flashed.
@@ -70,4 +70,4 @@ check('a hidden control (image picker) scrolls to its visible group instead', ()
   assert.deepStrictEqual(c.flashed, ['group']);
 });
 
-console.log(`\n${passed} passed`);
+finish();

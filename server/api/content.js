@@ -14,7 +14,8 @@ import {
 import { validateStoredEntry, dropRefusedBlanks } from '../utils/content-validation.js';
 import { loadSchemas } from '../utils/collections.js';
 import { getConfig } from '../config.js';
-import { isContentPathError } from '../utils/glob-files.js';
+import { ContentPathError, isContentPathError } from '../utils/glob-files.js';
+import { deleteUnlessRefused, saveUnlessRefused } from '../utils/singletons.js';
 
 const router = express.Router();
 
@@ -31,7 +32,10 @@ function refusedPath(error, res) {
 
 /**
  * Extract locale from request query param
- * Returns null if i18n is disabled or no valid locale specified
+ * Returns null if i18n is disabled or no valid locale specified. A file()
+ * collection keeps every entry in one file, with no file per language: a
+ * translation of one would overwrite (or delete) the entry itself, so asking
+ * for a language other than the default is refused.
  * @param {Request} req - Express request
  * @returns {Promise<string|null>} - Locale code or null
  */
@@ -47,6 +51,9 @@ async function getLocaleFromRequest(req) {
 
   // Validate locale is in configured list
   if (locale && fullConfig.i18n.locales.includes(locale)) {
+    if (locale !== fullConfig.i18n.defaultLocale && (await loadSchemas())[req.params.collection]?.loaderType === 'file') {
+      throw new ContentPathError('The entries of this collection have no translations');
+    }
     return locale;
   }
 
@@ -228,13 +235,17 @@ router.post('/:collection/:slug', async (req, res) => {
       });
     }
 
-    // Write content
-    const result = await writeContent(collection, slug, {
-      data: await dataToWrite(collection, data, req.body.blankOptionals),
+    const dataToStore = await dataToWrite(collection, data, req.body.blankOptionals);
+
+    // Write content. A single-entry collection takes no second entry (#106).
+    const { refusal, result } = await saveUnlessRefused(collection, slug, (guard) => writeContent(collection, slug, {
+      data: dataToStore,
       ...bodyToWrite(req.body),
       type: type || 'content',
       saveOrder: parseSaveOrder(req.body.saveOrder),
-    }, locale);
+      guard,
+    }, locale));
+    if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
 
     res.json({
       success: true,
@@ -280,13 +291,17 @@ router.put('/:collection/:slug', async (req, res) => {
       });
     }
 
-    // Write content
-    const result = await writeContent(collection, slug, {
-      data: await dataToWrite(collection, data, req.body.blankOptionals),
+    // Write content. The entry may have been deleted since the check above, and
+    // then this would create it, which a single-entry collection may refuse.
+    const dataToStore = await dataToWrite(collection, data, req.body.blankOptionals);
+    const { refusal, result } = await saveUnlessRefused(collection, slug, (guard) => writeContent(collection, slug, {
+      data: dataToStore,
       ...bodyToWrite(req.body),
       type: type || 'content',
       saveOrder: parseSaveOrder(req.body.saveOrder),
-    }, locale);
+      guard,
+    }, locale));
+    if (refusal) return res.status(409).json({ success: false, error: 'Entry not created', message: refusal });
 
     res.json({
       success: true,
@@ -320,7 +335,8 @@ router.delete('/:collection/:slug', async (req, res) => {
     const { collection, slug } = req.params;
     const locale = await getLocaleFromRequest(req);
 
-    const result = await deleteContent(collection, slug, locale);
+    const { refusal, result } = await deleteUnlessRefused(collection, slug, locale, (guard) => deleteContent(collection, slug, locale, { guard }));
+    if (refusal) return res.status(409).json({ success: false, error: 'Entry not deleted', message: refusal });
 
     res.json({
       success: true,
