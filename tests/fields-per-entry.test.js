@@ -53,9 +53,11 @@ const fields = {
   seo: z.object({ text: z.string(), extra: z.string().optional() }).optional().meta(hide),
   steps: z.array(z.string()).optional().meta({ readOnlyFor: ['faq'] }),
   layout: z.literal('page').meta(hide),
+  published: z.coerce.date().optional().meta({ readOnlyFor: ['faq'] }),
+  updated: z.coerce.date().optional().meta(hide),
 };
 const pages = (name, schema) => defineCollection({ loader: glob({ pattern: '**/*.json', base: './src/content/' + name }), schema });
-export const collections = { pages: pages('pages', z.object(fields)), strictPages: pages('strictPages', z.object(fields).strict()) };
+export const collections = { posts: defineCollection({ loader: glob({ pattern: '**/*.md', base: './src/content/posts' }), schema: z.object({ title: z.string(), published: fields.published, updated: fields.updated }) }), pages: pages('pages', z.object(fields)), strictPages: pages('strictPages', z.object(fields).strict()) };
 `);
 const STORED = {
   title: 'Questions', slug: '/faq', navLabel: '', navOrder: null, menu: true, tagline: '',
@@ -154,6 +156,26 @@ try {
     assert.ok(shows(form, 'navLabel'));
     assert.ok(!shows(form, 'tagline'));
     assert.ok(!shows(form, 'menu'));
+  });
+
+  await check('dates: a fixed one is shown as a date, and both keep their YAML form', async () => {
+    const stored = '---\ntitle: Post\npublished: 2026-01-05\nupdated: 2026-02-06T07:08:09Z\n---\n\nWords.\n';
+    writeProjectFile('src/content/posts/faq.md', stored);
+    const { schema } = (await getJson('/api/collections/posts')).collection;
+    const entry = await getJson('/api/content/posts/faq');
+    const form = document.createElement('form');
+    form.innerHTML = generateForm(schema, entry.data, 'faq');
+    bindOriginalValues(form, entry.data);
+    assert.equal(form.querySelector('[data-readonly-field="published"] .form-readonly-value').textContent, '2026-01-05');
+    const title = form.querySelector('[name="title"]');
+    title.value = 'Post two';
+    title.dispatchEvent(new window.Event('input', { bubbles: true }));
+    const response = await fetch(`${base}/api/content/posts/faq`, {
+      method: 'POST', headers: { cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: extractFormData(form, schema), type: 'content' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(fs.readFileSync(filePath('src/content/posts/faq.md'), 'utf8'), stored.replace('Post', 'Post two'));
   });
 
   await check('a stored value is text, never markup', async () => {

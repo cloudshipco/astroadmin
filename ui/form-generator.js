@@ -116,20 +116,23 @@ function generateReadOnlyField(name, rawSchema, value) {
   return `
     <div class="form-group" data-readonly-field="${escapeHtml(name)}">
       <span class="form-label">${getFieldLabel(name, schema)}</span>
-      <div class="form-readonly-value">${escapeHtml(readOnlyText(value))}</div>
+      <div class="form-readonly-value">${escapeHtml(readOnlyText(value, schema))}</div>
       <span class="form-help form-help-after">This is fixed for this entry and cannot be changed here.</span>
     </div>
   `;
 }
 
 /** A stored value of any kind as words. */
-function readOnlyText(value) {
+function readOnlyText(value, schema) {
   if (Array.isArray(value)) return value.length === 1 ? '1 item' : `${value.length} items`;
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (isObject(value) && !(value instanceof Date)) {
     return typeof value.id === 'string' && typeof value.collection === 'string' ? value.id : 'Set';
   }
-  return displayText(value) || 'Not set';
+  const text = displayText(value);
+  // A date with no time of day is stored as midnight UTC.
+  const isDate = schema.format === 'date' || schema.format === 'date-time';
+  return (isDate ? text.replace(/T00:00:00(\.000)?Z$/, '') : text) || 'Not set';
 }
 
 /**

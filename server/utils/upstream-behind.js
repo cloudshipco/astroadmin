@@ -39,7 +39,9 @@ async function upstreamCommit(projectRoot, { remote, ref }, options) {
     }
     return commit;
   } catch (error) {
-    console.error('The repository could not be asked for newer commits:', error.message);
+    // Git's own words, not error.message: that quotes the command, and with it
+    // the remote, which can be a URL with a token in it.
+    console.error('The repository could not be asked for newer commits:', error.stderr?.trim() || (error.killed ? 'no answer in time' : error.code));
     return null;
   }
 }

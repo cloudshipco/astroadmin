@@ -113,6 +113,8 @@ try {
       assert.equal(await count({ remote: at('missing.git') }), null);
       assert.equal(timesAsked(), before + 1);
       assert.equal(errors.length, 1);
+      assert.ok(!errors[0].includes('ls-remote'), `the command line can hold a token in a URL: ${errors[0]}`);
+      assert.match(errors[0], /does not appear to be a git repository|not found|does not exist/, 'control: it says why');
       assert.equal(await count({ ref: 'refs/heads/none' }), null);
     } finally {
       console.error = consoleError;
