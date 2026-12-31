@@ -85,7 +85,13 @@ function photoMetadata() {
 async function waitForMetadata(predicate, what) {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    if (predicate(photoMetadata())) return;
+    let entry = null; // read while the server was writing it: not yet
+    try {
+      entry = { value: photoMetadata() };
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    if (entry && predicate(entry.value)) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error(`${what}; the entry is ${JSON.stringify(photoMetadata())}`);
