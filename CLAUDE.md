@@ -546,7 +546,8 @@ large upload to any express server can stall for good. Most run server-less and 
   something inside it) focuses the field and is cancelled in the capture phase, before a router
   on the page sees it; every other link navigates and focuses nothing (an annotated ANCESTOR of a
   link does not make it editable). The "Open" button (hover, or after a tap) is appended beside
-  `<body>` with inline styles over `all:initial`, must be hit-testable inside the window, and
+  `<body>` with inline styles over `all:initial`, follows `mousemove`, never `mouseover` (sent for a
+  still pointer when the page changes under it), must be hit-testable inside the window, and
   follows the link by clicking it. An `<area href>` always navigates, so the doctor does not count
   an annotation on one. The doctor's `click-to-edit-links` check is gone with the rule. ~4 s.
 - `bun tests/fields-per-entry.test.js` — `.meta({ hideFor: [slug], readOnlyFor: [slug] })` (#46,

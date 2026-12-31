@@ -159,20 +159,25 @@ export const adminPreviewScript = `
   let hideTimer = null;
   let following = false;
 
-  function hideOpenButton() {
+  function keepOpenButton() {
     clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+
+  function hideOpenButton() {
+    keepOpenButton();
     if (openButton) openButton.remove();
     openLink = null;
   }
 
-  // Long enough to move the pointer from the link to the button.
+  // Long enough to move the pointer from the link to the button, counted from
+  // leaving the link however much the pointer moves after.
   function hideOpenButtonSoon() {
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(hideOpenButton, 600);
+    if (hideTimer === null) hideTimer = setTimeout(hideOpenButton, 600);
   }
 
   function showOpenButton(link) {
-    clearTimeout(hideTimer);
+    keepOpenButton();
     if (openLink === link && openButton.isConnected) return;
     if (!openButton) {
       openButton = document.createElement('button');
@@ -180,7 +185,7 @@ export const adminPreviewScript = `
       openButton.textContent = 'Open \u2197';
       openButton.title = 'Open this link in the preview';
       openButton.setAttribute('data-aa-open-link', '');
-      openButton.addEventListener('mouseenter', () => clearTimeout(hideTimer));
+      openButton.addEventListener('mouseenter', keepOpenButton);
       openButton.addEventListener('mouseleave', hideOpenButtonSoon);
       openButton.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -207,7 +212,9 @@ export const adminPreviewScript = `
     openButton.style.left = left + 'px';
   }
 
-  document.addEventListener('mouseover', (event) => {
+  // mousemove, not mouseover: a browser sends that for a still pointer too, when
+  // the page changes under it, so a mouse left on the page undid a tap.
+  document.addEventListener('mousemove', (event) => {
     const found = editableLinkAt(event.target);
     if (found) showOpenButton(found.link);
     else if (openLink && event.target !== openButton) hideOpenButtonSoon();

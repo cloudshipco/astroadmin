@@ -18,7 +18,7 @@ import { launchChromium } from './chromium-path.js';
 import { createChecker } from './helpers/check.js';
 
 const SITE_PAGE = `<!doctype html><meta name="viewport" content="width=device-width">
-<style>body{margin:0;font:16px sans-serif} button{background:red;width:400px;height:90px} nav{overflow:hidden} main{padding:60px 20px 2000px}</style>
+<style>body{margin:0;font:16px sans-serif} button{background:red;width:400px;height:90px} nav{overflow:hidden;padding-left:40px} main{padding:60px 20px 2000px}</style>
 <nav><a id="nav" href="/nav" data-aa-field="nav">Menu</a><a id="far" href="/far" data-aa-field="far" style="float:right">Far</a></nav>
 <main data-aa-field="body">
   <p id="text">Words with <a id="plain" href="/plain">a plain link</a>.</p>
@@ -49,6 +49,7 @@ try {
     const frame = page.frames().find((candidate) => candidate.url().endsWith('/home'));
     await frame.waitForSelector('#cta');
     await page.waitForTimeout(100); // the module script
+    await page.mouse.move(1, 1); // a pointer left on the page, not on a link
     const button = frame.locator('[data-aa-open-link]');
     /** The button's box, having checked it can be clicked there. */
     const reachable = async () => button.evaluate((element) => {
@@ -109,7 +110,10 @@ try {
       assert.deepEqual(await reachable(), GOOD, selector);
     }
     await frame.hover('#text');
-    await page.waitForTimeout(800);
+    for (let step = 0; step < 16; step += 1) { // a pointer that keeps moving, too
+      await page.mouse.move(5 + step, 430);
+      await page.waitForTimeout(60);
+    }
     assert.equal(await button.count(), 0);
     await context.close();
   });
