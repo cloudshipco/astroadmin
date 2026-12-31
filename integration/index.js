@@ -118,12 +118,6 @@ export const adminPreviewScript = `
     secondaryCTA: 'a:nth-of-type(2), button:nth-of-type(2)',
   };
 
-  // Report current URL on page load (for AstroAdmin entry sync)
-  window.parent.postMessage({
-    type: 'pageNavigation',
-    pathname: window.location.pathname
-  }, '*');
-
   // Click-to-edit: a site marks an editable element with data-aa-field="<name>".
   // Clicking it tells the editor to focus that control. A subtle hover
   // affordance shows those elements are clickable in the preview.
@@ -135,12 +129,113 @@ export const adminPreviewScript = `
     '[data-aa-field]{cursor:pointer}' +
     '[data-aa-field]:hover{outline:2px dashed rgba(59,130,246,.7);outline-offset:3px}' +
     '.aa-highlight{outline:2px solid #3b82f6;outline-offset:3px}';
-  document.head.appendChild(affordance);
 
-  // A click inside a link that navigates belongs to the link: it navigates as
-  // usual and focuses nothing, even when an annotated element holds the link
-  // (a Markdown link in a rich-text block, a button in an annotated hero).
-  // Focusing a field and then leaving the page would only lose the focus.
+  // On load, and when Astro's client-side router swaps another page in: that
+  // is no load, so this script does not run again, and the swap replaces <head>.
+  function pageShown() {
+    document.head.appendChild(affordance);
+    // For AstroAdmin's entry sync: which page this is.
+    window.parent.postMessage({ type: 'pageNavigation', pathname: window.location.pathname }, '*');
+  }
+  pageShown();
+  document.addEventListener('astro:after-swap', pageShown);
+
+  function focusField(el) {
+    window.parent.postMessage({ type: 'fieldFocus', field: el.getAttribute('data-aa-field') }, '*');
+  }
+
+  // A link the site annotated, or whose own text it annotated, is there to be
+  // edited (#47): a click focuses its field, and an "Open" button beside it
+  // follows it. Links without an annotation of their own keep navigating.
+  function editableLinkAt(target) {
+    if (!target || typeof target.closest !== 'function') return null;
+    const link = target.closest('a[href]');
+    const el = target.closest('[data-aa-field]');
+    return link && el && link.contains(el) ? { link, el } : null;
+  }
+
+  let openButton = null;
+  let openLink = null; // the link the button is beside
+  let hideTimer = null;
+  let following = false;
+
+  function keepOpenButton() {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+
+  function hideOpenButton() {
+    keepOpenButton();
+    if (openButton) openButton.remove();
+    openLink = null;
+  }
+
+  // Long enough to move the pointer from the link to the button, counted from
+  // leaving the link however much the pointer moves after.
+  function hideOpenButtonSoon() {
+    if (hideTimer === null) hideTimer = setTimeout(hideOpenButton, 600);
+  }
+
+  function showOpenButton(link) {
+    keepOpenButton();
+    if (openLink === link && openButton.isConnected) return;
+    if (!openButton) {
+      openButton = document.createElement('button');
+      openButton.type = 'button';
+      openButton.textContent = 'Open \u2197';
+      openButton.title = 'Open this link in the preview';
+      openButton.setAttribute('data-aa-open-link', '');
+      openButton.addEventListener('mouseenter', keepOpenButton);
+      openButton.addEventListener('mouseleave', hideOpenButtonSoon);
+      openButton.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const link = openLink;
+        hideOpenButton();
+        // The link's own click, so its target and the site's router apply.
+        following = true;
+        try { if (link) link.click(); } finally { following = false; }
+      });
+    }
+    // Every style inline over a reset, so the site's button styles do not
+    // apply, and beside <body>, so no selector of the site's counts it.
+    openButton.style.cssText = 'all:initial;position:fixed;z-index:2147483647;box-sizing:border-box;' +
+      'padding:4px 10px;border-radius:6px;background:#1f2937;color:#fff;cursor:pointer;' +
+      'font:500 12px/16px system-ui,sans-serif;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.35)';
+    document.documentElement.appendChild(openButton);
+    openLink = link;
+    // Above the link's right end, else below it; always inside the window.
+    const box = link.getBoundingClientRect();
+    const own = openButton.getBoundingClientRect();
+    const top = box.top - own.height >= 0 ? box.top - own.height : Math.min(box.bottom, window.innerHeight - own.height);
+    const left = Math.max(0, Math.min(box.right - own.width, window.innerWidth - own.width));
+    openButton.style.top = top + 'px';
+    openButton.style.left = left + 'px';
+  }
+
+  // mousemove, not mouseover: a browser sends that for a still pointer too, when
+  // the page changes under it, so a mouse left on the page undid a tap.
+  document.addEventListener('mousemove', (event) => {
+    const found = editableLinkAt(event.target);
+    if (found) showOpenButton(found.link);
+    else if (openLink && event.target !== openButton) hideOpenButtonSoon();
+  });
+  window.addEventListener('scroll', hideOpenButton);
+
+  // Captured, so the navigation is cancelled before a client-side router on
+  // the page sees the click. A click with a modifier key is the browser's own
+  // (a new tab), and so is the one "Open" makes.
+  document.addEventListener('click', (event) => {
+    if (following || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const found = editableLinkAt(event.target);
+    if (!found) return;
+    event.preventDefault();
+    focusField(found.el);
+    showOpenButton(found.link); // there is no hover on a touch screen
+  }, true);
+
+  // Any other click inside a link belongs to the link: it navigates as usual
+  // and focuses nothing, even when an annotated element holds the link (a
+  // Markdown link in a rich-text block, a button in an annotated hero).
   const NAVIGATING_LINK = 'a[href], area[href]';
 
   document.addEventListener('click', (event) => {
@@ -148,8 +243,7 @@ export const adminPreviewScript = `
     if (!target || typeof target.closest !== 'function') return;
     if (target.closest(NAVIGATING_LINK)) return;
     const el = target.closest('[data-aa-field]');
-    if (!el) return;
-    window.parent.postMessage({ type: 'fieldFocus', field: el.getAttribute('data-aa-field') }, '*');
+    if (el) focusField(el);
   });
 
   // Briefly outline an element when its control is focused/clicked in the editor.

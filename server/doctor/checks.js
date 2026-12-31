@@ -36,7 +36,6 @@ import { listBuiltPagePaths } from './html-scan.js';
 import { buildProblems } from '../utils/build-failure.js';
 import {
   computeFieldCoverage,
-  findAnnotatedLinks,
   findUnindexedBlocks,
   findEntryCards,
   findUnknownFieldNames,
@@ -568,23 +567,6 @@ export const CHECKS = [
     },
   },
   {
-    id: 'click-to-edit-links',
-    since: '1.4.1',
-    phase: 'built',
-    title: 'No data-aa-field on links',
-    problemTitle: 'data-aa-field on links',
-    async run(context) {
-      if (!context.distDir) return noBuild(context);
-      const { pages } = await context.built();
-      const found = findAnnotatedLinks(pages);
-      if (found.length === 0) return { severity: 'pass', message: 'No data-aa-field is on or inside a link.' };
-      return {
-        severity: 'warn',
-        message: `${found.length} data-aa-field annotation(s) are on or inside a link. A click on a link follows it and focuses nothing, so these never fire; annotate the text beside the link instead. See ${INLINE_EDITING_DOCS}#links.`,
-        details: listSome(found.map((item) => `${item.pagePath}: "${item.name}" ${item.problem}`)),
-      };
-    },
-  },  {
     id: 'unoptimised-images',
     since: '1.8.0',
     phase: 'built',

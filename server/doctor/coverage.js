@@ -208,9 +208,9 @@ function owningControl(fieldPath, controls) {
 /**
  * Per-entry coverage: of the text fields that render as clickable text on the
  * entry's page (or are annotated anyway), the share whose control (or the
- * array control holding them) is named by an annotation there. An annotation
- * on or inside a link is left out (a click never reaches it), and so is one in
- * a card for another entry (see findEntryCards).
+ * array control holding them) is named by an annotation there, one on a link
+ * included. An annotation in a card for another entry is left out (see
+ * findEntryCards).
  * @param {DoctorEntry[]} entries
  * @param {Map<string, import('./html-scan.js').PageScan>} pages
  */
@@ -223,7 +223,7 @@ export function computeFieldCoverage(entries, pages) {
       report.unchecked.push({ collection: entry.collection, slug: entry.slug, pagePath: entry.pagePath });
       continue;
     }
-    const names = new Set(page.fields.filter((field) => !field.link && !field.card).map((field) => field.name));
+    const names = new Set(page.fields.filter((field) => !field.card).map((field) => field.name));
     const { textFields: allTextFields, values, controls } = describeEntryFields(entry);
     // A field no control holds cannot be reached by any annotation.
     const textFields = allTextFields.filter((fieldPath) => owningControl(fieldPath, controls) !== null);
@@ -366,22 +366,4 @@ export function findUnindexedBlocks(entries, pages) {
     }
   }
   return report;
-}
-
-/**
- * Annotations that can never fire: on a link that navigates, or inside one.
- * The integration lets a click inside a link navigate and focuses nothing, so
- * an annotated ANCESTOR of a link is fine (a click beside the link still
- * reaches it), but these are dead.
- * @param {Map<string, import('./html-scan.js').PageScan>} pages
- */
-export function findAnnotatedLinks(pages) {
-  const found = [];
-  for (const [pagePath, page] of pages) {
-    for (const field of page.fields) {
-      if (field.link === 'is') found.push({ pagePath, name: field.name, problem: 'is a link' });
-      else if (field.link === 'inside') found.push({ pagePath, name: field.name, problem: 'is inside a link' });
-    }
-  }
-  return found;
 }

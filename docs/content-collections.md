@@ -137,6 +137,25 @@ ctaHref: z.string().meta({ label: 'Button link', placeholder: '/contact' }),
 `multiline` chooses between a one-line input and a text area for a text
 field (see [text fields](#text-fields)).
 
+### Fields that do not apply to every entry
+
+A collection's form shows every field its schema has. Where one means nothing
+to a few entries (the menu label of a page that is never in the menu, the
+address of a page with a route of its own), list those entries by slug:
+
+```typescript
+navLabel: z.string().meta({ hideFor: ['faq', 'articles'] }),
+slug: z.string().meta({ readOnlyFor: ['faq'] }),
+```
+
+`hideFor` leaves the field out of the form; `readOnlyFor` shows its value as
+text. Either way the entry keeps what it has stored, so a required field stays
+valid. A required field with nothing stored is shown all the same, since
+nobody could fill it in otherwise, and so is every field of a new entry. The
+slug is the one in the editor's address (`help/contact` for a file in a
+folder), and the lists work on an entry's own fields, not inside blocks, lists
+or nested objects. This changes the form only: it is not a permission.
+
 `.meta()` needs zod 4, which `astro/zod` is on Astro 6 and later. zod 3 has
 no `.meta()` and its `.describe()` sets a description, not a label, so on
 zod 3 the label is always the formatted name: choose names an editor will

@@ -18,10 +18,10 @@ globalThis.localStorage = window.localStorage;
 const { describeDoctorResult, renderDoctorNotice, resultKey } = await import('../ui/doctor-notice.js');
 
 const coverageWarn = { id: 'click-to-edit-coverage', title: 'Click-to-edit coverage', severity: 'warn' };
-const linksWarn = { id: 'click-to-edit-links', title: 'No data-aa-field on links', severity: 'warn' };
+const namesWarn = { id: 'click-to-edit-names', title: 'data-aa-field names match fields', severity: 'warn' };
 const pass = (id) => ({ id, title: id, severity: 'pass' });
 
-const partial = { status: 'ok', commit: 'abc1234', coverage: { covered: 0, total: 31 }, results: [pass('block-index'), coverageWarn, pass('click-to-edit-links')] };
+const partial = { status: 'ok', commit: 'abc1234', coverage: { covered: 0, total: 31 }, results: [pass('block-index'), coverageWarn, pass('click-to-edit-names')] };
 
 const { check, finish } = createChecker();
 
@@ -35,10 +35,10 @@ check('a coverage gap says how many fields click-to-edit reaches, linking to the
 });
 
 check('other click-to-edit warnings are named after the coverage', () => {
-  const result = { ...partial, coverage: { covered: 30, total: 31 }, results: [pass('click-to-edit-coverage'), linksWarn] };
+  const result = { ...partial, coverage: { covered: 30, total: 31 }, results: [pass('click-to-edit-coverage'), namesWarn] };
   assert.deepEqual(describeDoctorResult(result), {
-    text: 'Click-to-edit covers 30 of 31 text fields on this site. Also needs attention: No data-aa-field on links.',
-    docsUrl: 'https://github.com/cloudshipco/astroadmin/blob/main/docs/doctor.md#click-to-edit-links',
+    text: 'Click-to-edit covers 30 of 31 text fields on this site. Also needs attention: data-aa-field names match fields.',
+    docsUrl: 'https://github.com/cloudshipco/astroadmin/blob/main/docs/doctor.md#click-to-edit-names',
   });
 });
 
