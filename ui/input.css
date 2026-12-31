@@ -54,6 +54,17 @@
     @apply bg-gray-50 text-gray-600 cursor-default focus:ring-0 focus:border-gray-300;
   }
 
+  /* A field fixed for this entry: its value as text (generateReadOnlyField) */
+  .form-readonly-value {
+    @apply px-3 py-2 text-sm bg-gray-50 text-gray-600 border border-gray-200 rounded-lg whitespace-pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* The repository has newer changes (ui/behind-notice.js) */
+  .behind-notice {
+    @apply px-4 py-2 border-b border-gray-200 bg-gray-50 text-xs text-gray-600;
+  }
+
   /* Content the site's build would reject (ui/content-problems.js) */
   .entry-problems {
     @apply mb-4 p-3 rounded-lg border border-red-200 bg-red-50 text-sm text-red-800;

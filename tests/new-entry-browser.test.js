@@ -11,6 +11,9 @@
  *     item modal with the mouse;
  *   - a warning reads "Order needs a number.", with zod's words folded away
  *     until "Technical details" is clicked (#60).
+ *   - a field hidden or fixed for this entry (#46) is not there to edit, and
+ *     is still saved; another entry has it;
+ *   - the line saying the repository has newer changes (#51), when it has.
  *   - a collection whose file cannot be edited here (YAML, #85) says so in the
  *     picker and the reference picker, and offers no "+ New".
  * "Can be clicked" means elementFromPoint at the control's centre lands on it.
@@ -60,6 +63,8 @@ export const collections = {
   pages: defineCollection({ loader: glob({ pattern: '**/*.json', base: './src/content/pages' }), schema: z.object({
     title: z.string(),
     order: z.number(),
+    navLabel: z.string().optional().meta({ hideFor: ['home'] }),
+    address: z.string().optional().meta({ readOnlyFor: ['home'] }),
     align: z.enum(['left', 'right']).optional(),
     theme: z.enum(['light', 'dark']),
     tone: z.enum(['calm', 'loud']).default('loud'),
@@ -74,6 +79,8 @@ writeProjectFile('src/data/team.yaml', '- id: ada\n  name: Ada\n');
 const HOME = {
   title: 'Home',
   order: 1,
+  navLabel: 'Start',
+  address: '/',
   theme: 'light',
   cards: [{ name: 'First', blocks: [{ type: 'quote', quote: 'one' }, { type: 'note', heading: 'two', note: 'kept' }, { type: 'quote', quote: 'three' }] }],
 };
@@ -273,6 +280,35 @@ try {
   });
 
   await check('no script error in the dashboard', () => assert.deepEqual(pageErrors, []));
+
+  await check('a field hidden or fixed for an entry has no control there, and is still saved (#46)', async () => {
+    writeProjectFile('src/content/pages/home.json', `${JSON.stringify(HOME, null, 2)}\n`);
+    writeProjectFile('src/content/pages/other.json', `${JSON.stringify({ ...HOME, title: 'Other' }, null, 2)}\n`);
+    await openEntry('pages', 'other');
+    assert.equal(await page.locator('[name="navLabel"], [name="address"]').count(), 2, 'control: another entry has both');
+    await openEntry('pages', 'home');
+    assert.equal(await page.locator('[name="navLabel"], [name="address"]').count(), 0);
+    assert.match(await page.locator('[data-readonly-field="address"]').innerText(), /Address\s+\/\s+This is fixed/);
+    await screenshot('readonly-field');
+    await page.fill('#editorForm [name="title"]', 'Home again');
+    const saved = await waitForSaved('src/content/pages/home.json', (entry) => entry.title === 'Home again', 'the title was not saved');
+    assert.deepEqual(saved, { ...HOME, title: 'Home again' });
+  });
+
+  await check('the editor says when the repository has newer changes, and only then (#51)', async () => {
+    const notice = page.locator('.behind-notice');
+    await openEntry('pages', 'home');
+    await page.waitForLoadState('networkidle');
+    assert.equal(await notice.count(), 0);
+    await page.route('**/api/git/behind', (route) => route.fulfill({ json: { success: true, behind: 3 } }));
+    await openEntry('pages', 'home');
+    await notice.waitFor();
+    assert.match(await notice.innerText(), /3 newer changes/);
+    await screenshot('behind-notice');
+    await page.unroute('**/api/git/behind');
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('astroadmin:published')));
+    await notice.waitFor({ state: 'detached' });
+  });
 } finally {
   await browser?.close();
   server.close();

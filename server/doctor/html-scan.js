@@ -47,10 +47,6 @@ import path from 'path';
  * @typedef {Object} AnnotatedElement
  * @property {string} name - the attribute's value (an editor control's form name)
  * @property {string} tag - lower-case tag name
- * @property {'is'|'inside'|null} link - 'is' when the element is itself a
- *   link that navigates (<a href>, <area href>), 'inside' when it sits inside
- *   one. The integration lets such a click navigate and focuses nothing, so
- *   either way the annotation can never fire.
  * @property {boolean} card - the element or an ancestor marks a card as
  *   another entry's (data-aa-entry), which this version does not support
  */
@@ -140,10 +136,6 @@ export async function scanHtml(html) {
   // Text that is rendered but is not body text (svg, title).
   let nonTextDepth = 0;
   let blockDepth = 0;
-  const isNavigatingLink = (element) => {
-    const tag = element.tagName.toLowerCase();
-    return (tag === 'a' || tag === 'area') && element.hasAttribute('href');
-  };
   const trackDepth = (element, change) => {
     if (!element.canHaveContent || element.selfClosing) return;
     change(1);
@@ -193,15 +185,13 @@ export async function scanHtml(html) {
         trackDepth(element, (delta) => { cardDepth += delta; });
       },
     })
-    // Registered before the link handler, so an annotated <a href> has not yet
-    // counted itself when it is recorded: linkDepth > 0 here means an
-    // enclosing link.
     .on('[data-aa-field]', {
       element(element) {
         if (!isRendered(element)) return;
-        const link = isNavigatingLink(element) ? 'is' : linkDepth > 0 ? 'inside' : null;
+        // An image map's area navigates; an annotation on one never fires.
+        if (element.tagName.toLowerCase() === 'area' && element.hasAttribute('href')) return;
         const card = cardDepth > 0 || element.hasAttribute('data-aa-entry');
-        fields.push({ name: element.getAttribute('data-aa-field') || '', tag: element.tagName.toLowerCase(), link, card });
+        fields.push({ name: element.getAttribute('data-aa-field') || '', tag: element.tagName.toLowerCase(), card });
       },
     })
     .on('img', {

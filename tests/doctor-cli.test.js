@@ -372,7 +372,7 @@ export const collections = {};
     const run = spawnSync('bun', [path.join(repoRoot, 'bin/cli.js'), 'doctor', '--project', site, '--build', path.join(site, 'empty-dist'), '--json'], { encoding: 'utf-8' });
     const byId = Object.fromEntries(JSON.parse(run.stdout).results.map((result) => [result.id, result]));
     assert.equal(byId['build-runs'].severity, 'fail', JSON.stringify(byId['build-runs']));
-    for (const id of ['block-index', 'click-to-edit-coverage', 'click-to-edit-names', 'click-to-edit-links']) {
+    for (const id of ['block-index', 'click-to-edit-coverage', 'click-to-edit-names']) {
       assert.notEqual(byId[id].severity, 'pass', `${id}: ${JSON.stringify(byId[id])}`);
     }
     assert.equal(run.status, 1);

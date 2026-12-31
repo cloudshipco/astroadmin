@@ -303,11 +303,12 @@ export function gitEnvironment(env = process.env) {
  * defaults to the process environment and is filtered either way.
  * @param {string} cwd
  * @param {string[]} args
- * @param {import('child_process').ExecFileOptions} [options]
+ * @param {import('child_process').ExecFileOptions & {allowLocalRemote?: boolean}} [options]
+ *   `allowLocalRemote` as in hardenedConfig
  * @returns {Promise<string>}
  */
-export async function runGit(cwd, args, options = {}) {
-  const { stdout } = await execFileAsync('git', [...configArgs(hardenedConfig(cwd)), ...args], {
+export async function runGit(cwd, args, { allowLocalRemote = false, ...options } = {}) {
+  const { stdout } = await execFileAsync('git', [...configArgs(hardenedConfig(cwd, { allowLocalRemote })), ...args], {
     ...options,
     cwd,
     env: gitEnvironment(options.env ?? process.env),

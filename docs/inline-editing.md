@@ -192,19 +192,26 @@ card would focus the open entry's `title`. Marking a card with
 
 ### Links
 
-A click inside a link that navigates (`<a href>`, `<area href>`) belongs to
-the link: the preview follows it and no field is focused. So:
+To make a link's text editable, annotate the link, or the text inside it:
 
-- An element that contains a link can be annotated (since 1.5.0). A
-  Markdown body with links in it, or a hero section with a button in it,
-  focuses its field when clicked anywhere except on the link.
-- An annotation on a link, or on an element inside one, can never fire.
-  Annotate the text beside the link instead, and edit link labels from the
-  sidebar. The doctor's `click-to-edit-links` check reports these.
+```astro
+<a href={ctaHref} data-aa-field="ctaLabel">{ctaLabel}</a>
+```
 
-Before 1.5.0 a click on a link inside an annotated element focused the field
-and then navigated away, so sites avoided annotating anything that held a
-link. That workaround is no longer needed.
+In the preview a click on it then focuses the field instead of following the
+link, and a small "Open" button beside the link, shown on hover or after a
+tap, follows it. A click with a modifier key (Cmd or Ctrl for a new tab) is
+left to the browser. One annotation names one control, so annotate the label;
+the address is usually the next field in the form.
+
+A link with no annotation of its own navigates and focuses nothing, even
+inside an annotated element: a Markdown body with links in it, or a hero
+section with a button, focuses its field when clicked anywhere else. Leave
+menus and cards that people use to move around the preview unannotated. The
+areas of an image map always navigate.
+
+Before 1.14.0 an annotation on a link never fired, and the doctor warned
+about it.
 
 ### Components must pass the attribute on
 
@@ -249,8 +256,7 @@ reaches the output.
 ### Verifying
 
 1. Run the doctor from the site's directory. It builds the site and checks
-   block indexes, coverage, names and links on the built
-   HTML:
+   block indexes, coverage and names on the built HTML:
 
    ```bash
    npx --no astroadmin doctor
@@ -275,6 +281,6 @@ reaches the output.
    Remove the worktree afterwards with `git worktree remove ../site-before`.
 
 3. Click through the preview in the editor: a click on each kind of
-   annotated element should focus its control, and a click on a link should
-   navigate without focusing anything.
+   annotated element, links included, should focus its control, and a click
+   on any other link should navigate without focusing anything.
 

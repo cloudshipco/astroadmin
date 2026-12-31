@@ -1055,7 +1055,7 @@ async function renderEditor(entryData, ctx) {
   }
 
   // Generate form from schema (title/description will be in an SEO block)
-  const formHtml = generateForm(schemaData.collection.schema, entryData.data);
+  const formHtml = generateForm(schemaData.collection.schema, entryData.data, ctx.slug);
 
   // Every markdown entry gets a body editor, blocks or not. Hiding it for a
   // schema with `blocks` used to save the body as '' and delete a page's prose.
@@ -1944,7 +1944,8 @@ function focusEditorField(field) {
   // Match a named control, or the markdown body textarea (which has no form
   // name — see makeSaver — so it's found via data-content-field instead).
   const esc = CSS.escape(field);
-  const el = form.querySelector(`[name="${esc}"], [data-content-field="${esc}"]`);
+  // A field fixed for this entry has no control, only its value to show.
+  const el = form.querySelector(`[name="${esc}"], [data-content-field="${esc}"], [data-readonly-field="${esc}"]`);
   if (!el) return;
   // Widgets whose named control is a hidden input (the image picker, array
   // data, a block's type) have no box to scroll to and cannot take focus;

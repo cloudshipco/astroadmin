@@ -17,7 +17,6 @@ import { createChecker } from './helpers/check.js';
 import {
   computeFieldCoverage,
   describeEntryFields,
-  findAnnotatedLinks,
   findUnindexedBlocks,
   findEntryCards,
   findUnknownFieldNames,
@@ -213,45 +212,15 @@ await check('block index MUTATION: removing one data-block-index (the <figure>) 
   assert.deepEqual(report.pages.map((page) => page.missing), [[3]]);
 });
 
-await check('links: the fixture (card link not annotated) has no annotated link', async () => {
-  assert.deepEqual(findAnnotatedLinks(await pagesFor(ANNOTATED_PAGE)), []);
-});
-
-await check('links MUTATION: data-aa-field on an <a href> is reported', async () => {
-  const mutated = ANNOTATED_PAGE.replace('<a href="/first">', '<a href="/first" data-aa-field="blocks[2].items">');
-  assert.deepEqual(findAnnotatedLinks(await pagesFor(mutated)), [{ pagePath: '/about', name: 'blocks[2].items', problem: 'is a link' }]);
-});
-
-await check('links: an annotated ANCESTOR of a link is not reported (the link click resolves to nothing)', async () => {
-  const mutated = ANNOTATED_PAGE.replace('<li><article>', '<li><article data-aa-field="blocks[2].items">')
-    .replace('<p data-aa-field="blocks[2].items">The first thing.</p>', '<p data-aa-field="blocks[2].items">The <a href="/x">first</a> thing.</p>');
-  assert.deepEqual(findAnnotatedLinks(await pagesFor(mutated)), []);
-});
-
-await check('links MUTATION: data-aa-field INSIDE a link is reported (it can never fire)', async () => {
-  const mutated = ANNOTATED_PAGE.replace('<a href="/first">Read more</a>', '<a href="/first"><span data-aa-field="blocks[2].items">Read more</span></a>');
-  assert.deepEqual(findAnnotatedLinks(await pagesFor(mutated)), [{ pagePath: '/about', name: 'blocks[2].items', problem: 'is inside a link' }]);
-});
-
-await check('links: an <a> without href is not a link (a click on it focuses its field)', async () => {
-  const mutated = ANNOTATED_PAGE.replace('<p class="eyebrow" data-aa-field="kicker">About</p>', '<a class="eyebrow" data-aa-field="kicker">About</a>');
-  assert.deepEqual(findAnnotatedLinks(await pagesFor(mutated)), []);
-});
-
-await check('links MUTATION: an annotated <area href> is reported', async () => {
-  const mutated = ANNOTATED_PAGE.replace('</main>', '<map name="m"><area href="/a" data-aa-field="headline"></map></main>');
-  assert.deepEqual(findAnnotatedLinks(await pagesFor(mutated)), [{ pagePath: '/about', name: 'headline', problem: 'is a link' }]);
-});
-
-await check('coverage: an annotation on or inside a link does not cover its field (a click never reaches it)', async () => {
-  const onLink = ANNOTATED_PAGE.replace('<h1 data-aa-field="headline">An example company</h1>', '<h1><a href="/" data-aa-field="headline">An example company</a></h1>');
-  // Its text is then wholly inside a link, so it is left out rather than
-  // counted as covered (without the filter it would count as covered: 12/12).
-  for (const html of [onLink, ANNOTATED_PAGE.replace('<h1 data-aa-field="headline">An example company</h1>', '<a href="/"><h1 data-aa-field="headline">An example company</h1></a>')]) {
-    const report = computeFieldCoverage([aboutEntry], await pagesFor(html));
-    assert.equal(report.coveredFields, 11);
-    assert.deepEqual(report.entries[0].notRendered, ['headline']);
+await check('coverage: an annotation on or inside a link covers its field; one on an image map area does not', async () => {
+  const heading = '<h1 data-aa-field="headline">An example company</h1>';
+  const covered = async (replacement) => computeFieldCoverage([aboutEntry], await pagesFor(ANNOTATED_PAGE.replace(heading, replacement))).entries[0];
+  for (const html of ['<h1><a href="/" data-aa-field="headline">An example company</a></h1>', `<a href="/">${heading}</a>`]) {
+    const report = await covered(html);
+    assert.equal(report.covered, 12);
+    assert.deepEqual(report.missing, []);
   }
+  assert.deepEqual((await covered('<h1>An example company</h1><map><area href="/a" data-aa-field="headline"></map>')).missing, ['headline']);
 });
 
 await check('names: every annotation on the fixture names a real control', async () => {
@@ -487,11 +456,6 @@ await check('control paths: strings get a control per item, a one-property objec
     <h3 data-aa-field="cards[0].title">Card title for the example</h3><p>Card body text for the example</p></body></html>`, '/');
   assert.deepEqual(findUnknownFieldNames([entry], bad).map((item) => item.name), ['credentials', 'points', 'cards[0].title']);
   assert.equal(computeFieldCoverage([entry], bad).coveredFields, 0);
-});
-
-await check('links: an annotation inside a link (the review\'s exact input) is reported', async () => {
-  const pages = await pagesFor('<html><body><a href="/x"><span data-aa-field="headline">Welcome</span></a></body></html>', '/');
-  assert.deepEqual(findAnnotatedLinks(pages), [{ pagePath: '/', name: 'headline', problem: 'is inside a link' }]);
 });
 
 await check('hidden markup: an annotation inside <template> or a [hidden] element covers nothing', async () => {

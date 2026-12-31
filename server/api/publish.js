@@ -743,7 +743,7 @@ export async function rebaseInWorktree(git, localHead, upstreamHead, base = null
  * @param {string} headRef
  * @returns {Promise<{remote: string, ref: string}|null>}
  */
-async function findUpstream(git, headRef) {
+export async function findUpstream(git, headRef) {
   if (!headRef.startsWith('refs/heads/')) return null;
   const branch = headRef.slice('refs/heads/'.length);
   const remote = (await git.raw(['config', '--get', `branch.${branch}.remote`])).trim();

@@ -439,22 +439,6 @@ annotations inside the card count for no entry.
 See [Field names](./inline-editing.md#field-names) and
 [Cards from other entries](./inline-editing.md#cards-from-other-entries).
 
-### click-to-edit-links
-
-*Since 1.4.1. Warns.*
-
-A click inside a link that navigates (`<a href>`, `<area href>`) belongs to the
-link: the preview follows it and no field is focused. So `data-aa-field` on a
-link, or on an element inside one, can never fire. Annotate the text beside the
-link instead, and leave link labels to be edited from the sidebar.
-
-An annotated element that *contains* a link is fine (since 1.5.0): a click on
-the link navigates, and a click anywhere else in the element focuses its
-field. A Markdown body with links in it, or a hero section with a button, can
-be annotated as a whole.
-
-See [Links](./inline-editing.md#links) in the click-to-edit conventions.
-
 ### unoptimised-images
 
 *Since 1.8.0. Warns. Command line only: the editor's post-publish scan does

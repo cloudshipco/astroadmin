@@ -97,10 +97,16 @@ await check('a CTA link inside an annotated section posts nothing', () => {
   assert.deepEqual(page.posted, []);
 });
 
-await check('an annotation ON a link never fires (the link wins)', () => {
+await check('an annotation ON a link, or on its text, edits it: the field is focused, the navigation cancelled (#47)', () => {
+  const page = previewPage(`${RICH_TEXT}<a href="/y"><h3 id="linked-title" data-aa-field="cardTitle">Card</h3></a>`);
+  assert.equal(page.click('#annotated-link'), false);
+  assert.equal(page.click('#linked-title'), false);
+  assert.deepEqual(page.posted.map((message) => message.field), ['ctaLabel', 'cardTitle']);
+});
+
+await check('an annotated image map area still navigates', () => {
   const page = previewPage(RICH_TEXT);
-  page.click('#annotated-link');
-  page.click('#area');
+  assert.equal(page.click('#area'), true);
   assert.deepEqual(page.posted, []);
 });
 

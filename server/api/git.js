@@ -20,8 +20,10 @@ import {
   createGitClient,
   commitConfiguredPaths,
   hasConfiguredChanges,
+  findUpstream,
 } from './publish.js';
 import { getAllowedGitPaths } from '../utils/git-paths.js';
+import { countCommitsBehind } from '../utils/upstream-behind.js';
 import { withCheckoutWrite } from '../utils/checkout-lock.js';
 import { NO_DIFF_PROGRAMS, STATUS_OPTIONS } from '../utils/git-exec.js';
 
@@ -343,6 +345,33 @@ router.get('/status', async (req, res) => {
       message: 'The list of changes could not be read; see the server log.',
     });
   }
+});
+
+/**
+ * GET /api/git/behind
+ * How many commits to this site its repository has that this checkout does
+ * not (#51); null when that is not known. The remote is asked at most once
+ * every 15 minutes. It changes nothing: a publish is what brings them in.
+ */
+router.get('/behind', async (req, res) => {
+  let behind = null;
+  try {
+    const fullConfig = await getConfig();
+    if (fullConfig.git?.enabled) {
+      const git = createGitClient(fullConfig);
+      const headRef = (await git.raw(['symbolic-ref', '--quiet', 'HEAD'])).trim();
+      const upstream = await findUpstream(git, headRef);
+      if (upstream) {
+        behind = await countCommitsBehind(fullConfig.paths.projectRoot, upstream, {
+          allowLocalRemote: fullConfig.git.allowLocalRemote === true,
+        });
+      }
+    }
+  } catch (error) {
+    // Not the editor's to fix, and nothing they were doing failed.
+    console.error('Could not check whether the repository has newer commits:', error.message);
+  }
+  res.json({ success: true, behind });
 });
 
 /**

@@ -540,6 +540,27 @@ large upload to any express server can stall for good. Most run server-less and 
   (`adminPreviewScript`, exported for this), run in happy-dom inside a stand-in iframe: which
   clicks post a `fieldFocus` (never one inside an `<a href>`), and which element a
   `highlightField` outlines.
+- `bun tests/preview-links-browser.test.js` — links in the preview (#47), in Chromium with the
+  injected script in a real iframe: a click on a link the site annotated (on the `<a href>`, or on
+  something inside it) focuses the field and is cancelled in the capture phase, before a router
+  on the page sees it; every other link navigates and focuses nothing (an annotated ANCESTOR of a
+  link does not make it editable). The "Open" button (hover, or after a tap) is appended beside
+  `<body>` with inline styles over `all:initial`, must be hit-testable inside the window, and
+  follows the link by clicking it. An `<area href>` always navigates, so the doctor does not count
+  an annotation on one. The doctor's `click-to-edit-links` check is gone with the rule. ~4 s.
+- `bun tests/fields-per-entry.test.js` — `.meta({ hideFor: [slug], readOnlyFor: [slug] })` (#46,
+  `fieldAccess`): such a field gets NO control, so the save keeps it as a stored key the form does
+  not show (`keepUnrendered`, which in a `.strict()` schema keeps unrendered keys only when the
+  schema declares them); every kind stays byte-identical when another field is edited. A required
+  field with nothing stored is shown. Top-level fields only, never a new entry
+  (`generateForm`'s `entryName` is null there). A caller that renders a stored entry must pass its
+  slug; `new-entry-browser` checks the dashboard does. ~1 s.
+- `bun tests/commits-behind.test.js` — `GET /api/git/behind` (#51,
+  `server/utils/upstream-behind.js`): the commits touching the site that the upstream has and HEAD
+  does not, or null when not known. It takes no git lock because it moves nothing a publish reads:
+  `--no-write-fetch-head` and an empty `--refmap=` (a plain `git fetch origin main` also moves the
+  remote-tracking ref, a base candidate of the next publish's rebase). The remote is asked at most
+  every 15 minutes, failures included; the count is made on every request. Never pulls. ~3 s.
 - `bun tests/entry-urls.test.js` — `ui/entry-urls.js` against the real `createServer()` app: a
   nested slug (`2024/first-post`) travels as ONE encoded segment, so reads, saves and dashboard
   links reach `/:collection/:slug`; and dashboard.js builds no such URL by hand, nor a picker

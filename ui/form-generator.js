@@ -33,8 +33,13 @@ function jsonAttr(value) {
 /**
  * Generate a form from schema
  * Handles both object schemas (most common) and top-level array schemas
+ * @param {object} schema - the collection's JSON Schema
+ * @param {*} data - the entry's values
+ * @param {string|null} [entryName] - the stored entry's slug, for the fields its
+ *   schema hides or fixes for it (fieldAccess). Null for a new entry, which has
+ *   nothing stored to keep and so shows every field.
  */
-export function generateForm(schema, data = {}) {
+export function generateForm(schema, data = {}, entryName = null) {
   // Handle top-level array schemas (e.g., z.array(z.object({...})))
   // These are collections where the entire file is an array of items
   if (isTopLevelList(schema)) {
@@ -61,6 +66,17 @@ export function generateForm(schema, data = {}) {
       continue;
     }
 
+    // No control for a field this entry hides or fixes: a save keeps the
+    // stored key of one the form does not show (keepUnrendered).
+    const access = fieldAccess(fieldSchema, entryName, {
+      missing: data?.[fieldName] === undefined && (schema.required || []).includes(fieldName),
+    });
+    if (access === 'hidden') continue;
+    if (access === 'readonly') {
+      formHtml.push(generateReadOnlyField(fieldName, fieldSchema, value));
+      continue;
+    }
+
     const fieldHtml = generateField(fieldName, fieldSchema, value, '', {
       siblingData: data,
       siblingProps: schema.properties,
@@ -70,6 +86,50 @@ export function generateForm(schema, data = {}) {
   }
 
   return formHtml.join('\n');
+}
+
+/**
+ * What an editor may do with one of an entry's own fields (#46). A site lists
+ * the entries a field does not apply to with zod 4's
+ * `.meta({ hideFor: ['faq'], readOnlyFor: ['articles'] })`, by slug.
+ *
+ * A required field the entry has no value for is shown whatever the lists say:
+ * nobody could otherwise fill it in, and the site would not build. A `const`
+ * is left to generateField, which shows nothing for it already.
+ * @param {object} rawSchema - the field's JSON Schema
+ * @param {string|null} entryName - the entry's slug
+ * @param {{missing: boolean}} state - missing: required, with nothing stored
+ * @returns {'edit'|'readonly'|'hidden'}
+ */
+function fieldAccess(rawSchema, entryName, { missing }) {
+  const schema = unwrapNullable(rawSchema);
+  if (entryName === null || missing || schema.const !== undefined) return 'edit';
+  // On the wrapper or on what it wraps, as .meta() came after or before .nullable().
+  const lists = (key) => [rawSchema[key], schema[key]].some((names) => Array.isArray(names) && names.includes(entryName));
+  if (lists('hideFor')) return 'hidden';
+  return lists('readOnlyFor') ? 'readonly' : 'edit';
+}
+
+/** A field shown as text, with no control: nothing here can be edited or saved. */
+function generateReadOnlyField(name, rawSchema, value) {
+  const schema = unwrapNullable(rawSchema);
+  return `
+    <div class="form-group" data-readonly-field="${escapeHtml(name)}">
+      <span class="form-label">${getFieldLabel(name, schema)}</span>
+      <div class="form-readonly-value">${escapeHtml(readOnlyText(value))}</div>
+      <span class="form-help form-help-after">This is fixed for this entry and cannot be changed here.</span>
+    </div>
+  `;
+}
+
+/** A stored value of any kind as words. */
+function readOnlyText(value) {
+  if (Array.isArray(value)) return value.length === 1 ? '1 item' : `${value.length} items`;
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (isObject(value) && !(value instanceof Date)) {
+    return typeof value.id === 'string' && typeof value.collection === 'string' ? value.id : 'Set';
+  }
+  return displayText(value) || 'Not set';
 }
 
 /**
@@ -1780,7 +1840,8 @@ export function extractFormData(formElement, schema) {
  * A rendered key the read left out was left out on purpose: by cleanup (an
  * emptied optional), by the read itself (an empty number box, #61) or as
  * absent when stored. A schema that allows no other keys refuses them, so
- * there they are dropped.
+ * there only the keys it declares are kept: a field hidden or fixed for this
+ * entry (fieldAccess).
  * @param {HTMLElement} container
  * @param {object} data - what was read (keys are added in place)
  * @param {object} schema - the object schema the container renders
@@ -1803,10 +1864,11 @@ function keepUnrendered(container, data, schema) {
     // Another type of block: what it stored belongs to the old one.
     if (element.matches('.block-item') && stored.type !== read.type) continue;
     const objectSchema = schemaAtPath(schema, data, path);
-    if (objectSchema?.additionalProperties === false) continue;
+    const declaredOnly = objectSchema?.additionalProperties === false;
     const rendered = renderedKeys(element, path, storedPath);
     const clearedAlts = clearedAltKeys(objectSchema?.properties || {}, stored, read, rendered);
-    const keys = Object.keys(stored).filter((key) => !rendered.has(key) && !clearedAlts.has(key) && !Object.hasOwn(read, key));
+    const keys = Object.keys(stored).filter((key) => !rendered.has(key) && !clearedAlts.has(key) && !Object.hasOwn(read, key)
+      && (!declaredOnly || Object.hasOwn(objectSchema.properties || {}, key)));
     for (const key of keys) defineOwn(read, key, cloneValue(stored[key]));
     if (keys.length > 0) kept.set(read, new Set(keys));
   }
