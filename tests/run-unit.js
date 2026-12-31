@@ -20,12 +20,12 @@
  *
  * A file has 5 minutes (15 for a slow one), or ASTROADMIN_TEST_TIMEOUT_MS.
  *
- * Fast tests build no more than a trivial site. Six need a browser:
+ * Fast tests build no more than a trivial site. Seven need a browser:
  * image-serving checks in Chromium that an uploaded SVG runs no script, and
  * fails (never skips) without one, image-focal-browser drives the library's
  * focal point panel, image-crop-preview-browser measures the crop previews,
  * new-entry-browser creates entries, blocks and cards in the dashboard,
- * preview-links-browser clicks links in the preview, and media-warnings reads the panel of location warnings. All use CHROMIUM_PATH,
+ * preview-links-browser clicks links in the preview, login-browser signs in, and media-warnings reads the panel of location warnings. All use CHROMIUM_PATH,
  * else a headless shell in Playwright's cache (tests/chromium-path.js); get one with
  * `npx playwright-core install chromium-headless-shell`.
  */
@@ -57,7 +57,7 @@ const FAST_TESTS = [
   'schema-refinements', 'route-detection', 'content-validation',
   'content-problems', 'block-reveal', 'changes-panel-renames', 'entry-urls',
   'content-traversal', 'glob-files', 'file-collection-listing', 'live-url', 'live-status', 'preview-live-link',
-  'preview-click', 'preview-links-browser', 'fields-per-entry', 'commits-behind', 'preview-cache-bust', 'preview-routes',
+  'preview-click', 'login-browser', 'preview-links-browser', 'fields-per-entry', 'commits-behind', 'preview-cache-bust', 'preview-routes',
   'markdown-transforms', 'markdown-body-not-named', 'focus-editor-field',
   'api-basics', 'api-response', 'login-log', 'rate-limit', 'untrusted-proxy', 'trust-proxy-config', 'cross-origin', 'auth',
   'error-paths', 'image-symlink', 'image-picker-astro', 'image-metadata',
@@ -75,7 +75,7 @@ const SLOW_TESTS = [
   'cms-image-packed', 'cms-video-packed', 'library-images-check', 'image-astro-fields', 'image-field-astro',
   'component-preview', 'dev-toolbar', 'cli-dev',
   'doctor-cli', 'doctor-publish', 'doctor-static', 'doctor-images', 'doctor-cross-device',
-  'autosave-leave-browser', 'stored-keys-browser', 'video-picker-browser', 'dashboard-layout-browser', 'login-browser',
+  'autosave-leave-browser', 'stored-keys-browser', 'video-picker-browser', 'dashboard-layout-browser',
 ];
 
 // Run by `npm run test:db`, which gives each its environment.
