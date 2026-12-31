@@ -52,6 +52,19 @@ unexpected end of the stream within a double quoted scalar
   ${E}[1mStack trace:${E}[22m
 ${E}[2m    at generateError (file:///srv/admin/node_modules/js-yaml/dist/js-yaml.mjs:1140:12)${E}[22m`;
 
+// Astro 7.5 (and 7.3.8), the same: it reads YAML with the `yaml` package now.
+const YAML_NEW = `${E}[2m08:59:29${E}[22m ${E}[34m[content]${E}[39m Syncing content
+Missing closing "quote at line 4, column 1:
+
+link: [x
+
+^
+
+  ${E}[1mLocation:${E}[22m
+    ${E}[4m${SITE}/src/content/pages/bad.md:3:0${E}[24m
+  ${E}[1mStack trace:${E}[22m
+${E}[2m    at <anonymous> (/srv/admin/node_modules/yaml/dist/compose/composer.js:70:45)${E}[22m`;
+
 // Astro 7.0 with @astrojs/mdx 7.0: an MDX syntax error. No code, no file.
 const MDX = `${E}[31m${E}[1m09:00:15${E}[22m [ERROR] [vite]${E}[39m ${E}[31m✗${E}[39m Build failed in 80ms
 4:1: Expected a closing tag for \`<div>\` (4:1) (mdx-jsx:unexpected-character)
@@ -71,6 +84,8 @@ try {
     assert.deepEqual(findErrorCodes(SCHEMA), ['InvalidContentEntryDataError']);
     assert.deepEqual(findErrorCodes(IMAGE), ['ImageNotFound'], 'not the [ERROR] or [vite] logger tags');
     assert.deepEqual(findErrorCodes(YAML), ['YAMLException'], 'js-yaml prints no code; its frames say what it was');
+    assert.deepEqual(findErrorCodes(YAML_NEW), ['YAMLException'], 'nor does the yaml package');
+    assert.deepEqual(findErrorCodes(`${E}[2m08:59:29${E}[22m [build] directory: /srv/yaml/dist/\nsomething else`), [], 'a site folder of that name is not it');
     assert.deepEqual(findErrorCodes(MDX), ['MdxSyntaxError'], "the MDX compiler's rule id");
     assert.deepEqual(findErrorCodes(JSON_PARSE), ['DataCollectionEntryParseError']);
   });

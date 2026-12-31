@@ -198,7 +198,7 @@ try {
   }
 
   await check('(iv) invalid frontmatter YAML: the sentence, the entry, and our parser\'s line', async () => {
-    const body = await refuse('yaml', { 'src/content/pages/bad.md': '---\ntitle: "unclosed\nlink: [x\n---\n' }, { logged: ['double quoted scalar'] });
+    const body = await refuse('yaml', { 'src/content/pages/bad.md': '---\ntitle: "unclosed\nlink: [x\n---\n' }, { logged: ['src/content/pages/bad.md:3:0'] });
     assert.deepEqual(body.check.problems, [{ code: 'YAMLException', message: "An entry's frontmatter is not valid YAML." }]);
     const entries = entriesOf(body);
     assert.equal(entries.length, 1, JSON.stringify(entries));

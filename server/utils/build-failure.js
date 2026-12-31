@@ -54,7 +54,7 @@ const MAX_ENTRIES = 20;
  * Plain sentences for the codes an editor's content can cause. A code not
  * listed reads "Astro refused the build (<code>); see the server log."
  * `YAMLException` is js-yaml's error name (Astro prints the message without
- * a code); `MdxSyntaxError` is ours, for the MDX compiler's codeless errors.
+ * a code), used for the `yaml` package's errors too (Astro reads with that by 7.3.8); `MdxSyntaxError` is ours, for the MDX compiler's codeless errors.
  */
 const CODE_SENTENCES = {
   InvalidContentEntryDataError: "An entry's data does not match its collection's schema.",
@@ -94,8 +94,8 @@ export function stripAnsi(text) {
  * Astro prints an AstroError as `[ErrorName] message` at the start of a line
  * (`[ERROR]`/`[vite]` logger tags are not codes: all capitals, or lower case),
  * and some errors as `ErrorName: message`. Two failures print no code at
- * all, and are recognised by what they do print: js-yaml's frontmatter
- * errors (its stack frames) and the MDX compiler's syntax errors (a rule id
+ * all, and are recognised by what they do print: the YAML
+ * reader's frontmatter errors (js-yaml's or yaml's stack frames) and the MDX compiler's syntax errors (a rule id
  * such as `(mdx-jsx:unexpected-character)`).
  * @param {string} output
  * @returns {string[]}
@@ -109,7 +109,7 @@ export function findErrorCodes(output) {
   };
   for (const match of text.matchAll(/^\[([A-Z][a-z][A-Za-z0-9]*|[A-Z][A-Za-z0-9]*Error)\]/gm)) add(match[1]);
   for (const match of text.matchAll(/^([A-Z][A-Za-z0-9]*(?:Error|Exception)):\s/gm)) add(match[1]);
-  if (/^YAMLException\b/m.test(text) || /[/\\]js-yaml[/\\]/.test(text)) add('YAMLException');
+  if (/^YAMLException\b/m.test(text) || /[/\\]js-yaml[/\\]|[/\\]node_modules[/\\]yaml[/\\]dist[/\\]/.test(text)) add('YAMLException');
   if (/\((?:mdx-[a-z-]+|micromark-extension-mdx[a-z-]*):[a-z-]+\)/.test(text)) add('MdxSyntaxError');
   return codes;
 }
