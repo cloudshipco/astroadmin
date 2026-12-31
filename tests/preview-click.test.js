@@ -125,6 +125,20 @@ await check('an annotation inside a data-aa-entry card posts only its field: no 
   assert.deepEqual(page.posted, [{ type: 'fieldFocus', field: 'title' }]);
 });
 
+// Astro's ClientRouter swaps the page without loading it, so this script does
+// not run again: the editor stayed on the previous page's entry and saved
+// what was typed there.
+await check('a page swapped in by a client-side router is reported, and keeps the hover outline', () => {
+  const page = previewPage(RICH_TEXT);
+  const outlines = () => [...page.document.head.querySelectorAll('style')].filter((style) => style.textContent.includes('[data-aa-field]:hover')).length;
+  assert.equal(outlines(), 1, 'control');
+  page.document.defaultView.history.pushState({}, '', '/contact');
+  page.document.head.innerHTML = '';
+  page.document.dispatchEvent(new page.document.defaultView.Event('astro:after-swap'));
+  assert.deepEqual(page.posted, [{ type: 'pageNavigation', pathname: '/contact' }]);
+  assert.equal(outlines(), 1);
+});
+
 console.log('\n🧪 preview: highlightField\n' + '='.repeat(40));
 
 await check('highlightField outlines the first element annotated with that field', () => {

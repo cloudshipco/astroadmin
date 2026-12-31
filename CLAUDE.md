@@ -538,8 +538,9 @@ large upload to any express server can stall for good. Most run server-less and 
   which must be stripped before the live link adds publicUrl's).
 - `bun tests/preview-click.test.js` — the script the integration injects into preview pages
   (`adminPreviewScript`, exported for this), run in happy-dom inside a stand-in iframe: which
-  clicks post a `fieldFocus` (never one inside an `<a href>`), and which element a
-  `highlightField` outlines.
+  clicks post a `fieldFocus` (inside an `<a href>` only from the site's own annotation there), which
+  element a `highlightField` outlines, and that a page swapped in by Astro's ClientRouter
+  (`astro:after-swap`; no load, so the script does not run again) is reported like a load.
 - `bun tests/preview-links-browser.test.js` — links in the preview (#47), in Chromium with the
   injected script in a real iframe: a click on a link the site annotated (on the `<a href>`, or on
   something inside it) focuses the field and is cancelled in the capture phase, before a router

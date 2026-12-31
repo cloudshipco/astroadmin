@@ -118,12 +118,6 @@ export const adminPreviewScript = `
     secondaryCTA: 'a:nth-of-type(2), button:nth-of-type(2)',
   };
 
-  // Report current URL on page load (for AstroAdmin entry sync)
-  window.parent.postMessage({
-    type: 'pageNavigation',
-    pathname: window.location.pathname
-  }, '*');
-
   // Click-to-edit: a site marks an editable element with data-aa-field="<name>".
   // Clicking it tells the editor to focus that control. A subtle hover
   // affordance shows those elements are clickable in the preview.
@@ -135,7 +129,16 @@ export const adminPreviewScript = `
     '[data-aa-field]{cursor:pointer}' +
     '[data-aa-field]:hover{outline:2px dashed rgba(59,130,246,.7);outline-offset:3px}' +
     '.aa-highlight{outline:2px solid #3b82f6;outline-offset:3px}';
-  document.head.appendChild(affordance);
+
+  // On load, and when Astro's client-side router swaps another page in: that
+  // is no load, so this script does not run again, and the swap replaces <head>.
+  function pageShown() {
+    document.head.appendChild(affordance);
+    // For AstroAdmin's entry sync: which page this is.
+    window.parent.postMessage({ type: 'pageNavigation', pathname: window.location.pathname }, '*');
+  }
+  pageShown();
+  document.addEventListener('astro:after-swap', pageShown);
 
   function focusField(el) {
     window.parent.postMessage({ type: 'fieldFocus', field: el.getAttribute('data-aa-field') }, '*');
