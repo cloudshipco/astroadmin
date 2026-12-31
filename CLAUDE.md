@@ -702,7 +702,9 @@ large upload to any express server can stall for good. Most run server-less and 
   read as the next request on the kept-alive connection (a 431, or a hang); checked with a
   6 MB anonymous image upload and a 6 MB non-JSON save, each followed by a request, red
   without it. <1 s.
-- `bun tests/login-browser.test.js` — the sign-in pages in real Chromium (#77). ~2-3 s. Browser
+- `bun tests/login-browser.test.js` — the sign-in pages in real Chromium (#77), and that they load
+  nothing from another server: `ui/login.js` replaced Alpine from a CDN, unpinned, which could have
+  read a password. No `ui/` page may load a script from elsewhere. ~2-3 s. Browser
   tests take their Chromium from `tests/chromium-path.js` (CHROMIUM_PATH, else a headless
   shell in Playwright's cache on macOS or Linux: the revision playwright-core's
   browsers.json pins, else the newest). `image-serving` is in test:unit and FAILS without
