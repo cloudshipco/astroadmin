@@ -660,26 +660,11 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     `;
   }
 
-  // Handle enum/select. As in literalSelect: with no value the schema's
-  // default is shown, else "Choose..." (an empty option, read as absent), and a
-  // stored value that is not a choice is its own option. Showing the first
-  // choice instead saved a value nobody chose (#99). An enum with '' among
-  // its choices needs no "Choose...": that blank choice is what it starts on.
   if (schema.enum) {
-    const shown = displayText(value === undefined ? schema.default : value);
-    const options = schema.enum.map((choice) => ({ value: choice, label: formatLabel(choice) }));
-    if (shown !== '' && !schema.enum.includes(shown)) options.unshift({ value: shown, label: shown });
-    const unchosen = !nullable && shown === '' && !schema.enum.includes('');
-    if (nullable) options.unshift({ value: '', label: 'Not set' });
-    else if (unchosen) options.unshift({ value: '', label: 'Choose...' });
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes} ${unchosen ? 'data-choose' : ''}>
-          ${options.map((option) => `
-            <option value="${escapeHtml(option.value)}" ${shown === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>
-          `).join('')}
-        </select>
+        ${enumSelect(fullPath, schema.enum, value === undefined ? schema.default : value, nullable, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -956,6 +941,34 @@ function literalSelect(fullPath, choices, value, attributes) {
 }
 
 /**
+ * A string enum's select, a field's or a list row's. As in literalSelect: with
+ * no value "Choose..." is shown (an empty option, read as absent; a list row
+ * holds its place, see readFields), and a stored value that is not a choice is
+ * its own option. Showing the first choice instead saved a value nobody chose
+ * (#99). An enum with '' among its choices needs no "Choose...": that blank
+ * choice is what it starts on. A nullable one starts on "Not set".
+ * @param {string} fullPath - the control's name
+ * @param {string[]} choices
+ * @param {*} value - the stored value, or the schema's default
+ * @param {boolean} nullable
+ * @param {string} attributes - the rest of the element's attributes (id, class)
+ */
+function enumSelect(fullPath, choices, value, nullable, attributes) {
+  const shown = displayText(value);
+  const options = choices.map((choice) => ({ value: choice, label: formatLabel(choice) }));
+  if (shown !== '' && !choices.includes(shown)) options.unshift({ value: shown, label: shown });
+  const unchosen = !nullable && shown === '' && !choices.includes('');
+  if (nullable) options.unshift({ value: '', label: 'Not set' });
+  else if (unchosen) options.unshift({ value: '', label: 'Choose...' });
+  return `
+        <select name="${fullPath}" ${attributes} ${nullable ? 'data-nullable' : ''} ${unchosen ? 'data-choose' : ''}>
+          ${options.map((option) => `
+            <option value="${escapeHtml(option.value)}" ${shown === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>
+          `).join('')}
+        </select>`;
+}
+
+/**
  * Generate blocks field (array with discriminated union)
  */
 function generateBlocksField(name, schema, value, fullPath, idPrefix = '') {
@@ -1131,6 +1144,11 @@ function generateArrayItem(arrayPath, rawItemSchema, value, index, idPrefix = ''
   if (choices) {
     if (nullable && !choices.includes(null)) choices.push(null);
     return literalSelect(path, choices, value, 'class="array-item-input form-input"');
+  }
+  if (Array.isArray(itemSchema?.enum)) {
+    // An added row comes with null: the schema's default, unless null is a choice.
+    const shown = nullable ? value : value ?? itemSchema.default;
+    return enumSelect(path, itemSchema.enum, shown, nullable, 'class="array-item-input form-input"');
   }
   if (itemSchema?.type === 'boolean' && nullable) {
     return nullableBooleanSelect(path, value, 'class="array-item-input form-input"');

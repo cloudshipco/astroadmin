@@ -49,7 +49,7 @@ const FAST_TESTS = [
   'content-files', 'content-round-trip', 'serializer-fidelity', 'save-body', 'save-order',
   'file-entry-id', 'file-entry-keys', 'export-files', 'import-files',
   'form-generator', 'collection-label', 'extract-fields', 'untouched-fields', 'untouched-structure',
-  'primitive-top-level-array', 'modal-item-save', 'legacy-alt', 'new-block-values', 'literal-fields', 'unique-ids', 'clean-nullable', 'blank-optional-round-trip', 'refused-blanks',
+  'primitive-top-level-array', 'modal-item-save', 'legacy-alt', 'new-block-values', 'literal-fields', 'enum-list', 'unique-ids', 'clean-nullable', 'blank-optional-round-trip', 'refused-blanks',
   'date-round-trip', 'gallery-structural', 'modal-escape', 'modal-scroll-lock',
   'ui-escaping',
   'colour-field', 'text-field-sizing', 'nested-array-indexes',

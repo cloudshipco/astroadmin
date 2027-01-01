@@ -60,7 +60,10 @@ export async function openEditorSite(contentConfig) {
   const entryFile = (collection, slug) => `src/content/${collection}/${slug}.json`;
   const schemaOf = async (collection) => (await api(`/collections/${collection}`)).collection.schema;
 
-  /** happy-dom 20 mis-selects a <select> parsed from HTML (see extract-fields). */
+  /**
+   * happy-dom 20 mis-selects a <select> parsed from HTML (see extract-fields).
+   * For markup just added only: it would undo a choice made since.
+   */
   function settleSelects(root) {
     for (const select of root.querySelectorAll('select')) {
       const marked = [...select.options].findIndex((option) => option.hasAttribute('selected'));
@@ -141,7 +144,7 @@ export async function openEditorSite(contentConfig) {
     addBlock(root, blockType) {
       root.querySelector('.add-block-type').value = blockType;
       root.querySelector('.add-block-btn').click();
-      settleSelects(root);
+      settleSelects([...root.querySelectorAll('.block-item')].at(-1));
     },
 
     /** Click a card's Edit, or a card list's Add, edit in the item modal, press Done. */

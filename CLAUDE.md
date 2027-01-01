@@ -264,6 +264,10 @@ large upload to any express server can stall for good. Most run server-less and 
   starts a literal union on "Choose..." (createEmptyBlock/createEmptyArrayItem leave it
   absent; it was seeded `''`/`0`, shown as chosen and saved), "Choose..." is read as
   absent, never `""`, for a required key too, and a `''` literal is its own option. <1 s.
+- `bun tests/enum-list.test.js` — a `z.array(z.enum([...]))` row is the select a `z.enum` field is
+  (#112, `enumSelect`): in a field, block, card and whole entry, zod 4 and 3. An added row starts
+  on "Choose...", and left there saves `""` in its place, with a warning naming the row: leaving it
+  out would renumber the rows after it. Nullable: "Not set", null. <1 s.
 - `bun tests/unique-ids.test.js` — no id repeats in the document: nested blocks, after a
   delete and adds, and with the item modal open. <1 s.
 - `bun tests/nested-array-indexes.test.js` — lists inside list items (#56): Add counts the
