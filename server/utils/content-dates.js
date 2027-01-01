@@ -18,7 +18,7 @@ import { DATE_MARKER, DATE_TEXT_MARKER } from '../../ui/schema-markers.js';
  */
 export const DATE_ZOD = Symbol('astroadmin date zod');
 
-// A YAML 1.1 timestamp as js-yaml reads it: date-only, or date and time. Seconds
+// A YAML timestamp as js-yaml reads it: date-only, or date and time. Seconds
 // are optional here because a datetime-local input sends none (2026-01-16T09:30).
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const TIMESTAMP = /^(\d{4}-\d{1,2}-\d{1,2})(?:[Tt]|[ \t]+)(\d{1,2}:\d{2}(?::\d{2}(?:\.\d*)?)?)[ \t]*(Z|[-+]\d{1,2}(?::?\d{2})?)?$/;
