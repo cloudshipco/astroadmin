@@ -75,6 +75,21 @@ export function parseFrontmatter(raw) {
   return matter(raw, { engines: { yaml: yamlEngine } });
 }
 
+const BYTE_ORDER_MARK = '\uFEFF';
+
+/** Whether a file's text starts with a byte order mark, as some Windows editors write it. */
+export const hasByteOrderMark = (text) => text.startsWith(BYTE_ORDER_MARK);
+
+/**
+ * Parse the text of a JSON content file; nothing else may call JSON.parse on
+ * one, which refuses a leading byte order mark. So does Astro: such a file is
+ * read here so that it can be opened, and its entries' validation says that the
+ * site cannot be built with it (BYTE_ORDER_MARK_ISSUE in content-validation.js).
+ */
+export function parseJsonText(text) {
+  return JSON.parse(hasByteOrderMark(text) ? text.slice(1) : text);
+}
+
 /**
  * `next`, with the keys `previous` already had in `previous`'s order and new
  * keys after them, recursively through objects and arrays (array items are
@@ -349,16 +364,16 @@ export function serializeJson(value, originalText = null) {
   if (typeof originalText !== 'string') return plain;
   let original;
   try {
-    original = JSON.parse(originalText);
+    original = parseJsonText(originalText);
   } catch {
     return plain;
   }
   const wanted = JSON.parse(plain);
-  const text = originalText.trim();
+  const text = originalText.trim(); // a byte order mark counts as white space here
   const start = originalText.indexOf(text);
   const edited = jsonText(wanted, [new StoredJson(original, text)], detectJsonStyle(originalText), '');
   const candidate = originalText.slice(0, start) + edited + originalText.slice(start + text.length);
-  return comparable(JSON.parse(candidate)) === comparable(wanted) ? candidate : plain;
+  return comparable(parseJsonText(candidate)) === comparable(wanted) ? candidate : plain;
 }
 
 // ---------------------------------------------------------------------------
@@ -480,7 +495,8 @@ function frontmatterMatches(text, data, body) {
  * their original order, unchanged keys in their original text, dates kept as
  * dates. Without an original (a new entry) the whole data is dumped afresh.
  * Where the original has CRLF line endings, lines that did not change keep
- * theirs and the others get the file's (lineEndingOf).
+ * theirs and the others get the file's (lineEndingOf). Its byte order mark, if
+ * it has one, stays: Astro and gray-matter both read past it.
  * @param {string} body
  * @param {Object} data
  * @param {string|null} originalRaw
@@ -500,27 +516,29 @@ export async function serializeMarkdown(body, data, originalRaw = null, { schema
     return firstFaithful([keyByKey, ...plainDocuments(intended, text)], intended, text);
   }
 
+  const mark = hasByteOrderMark(originalRaw) ? BYTE_ORDER_MARK : '';
+  const originalText = originalRaw.slice(mark.length);
   let original;
   try {
-    original = parseFrontmatter(originalRaw);
+    original = parseFrontmatter(originalText);
   } catch {
     original = null;
   }
-  const hasCrlf = originalRaw.includes('\r\n');
-  const newline = lineEndingOf(originalRaw);
+  const hasCrlf = originalText.includes('\r\n');
+  const newline = lineEndingOf(originalText);
   const wantedBody = hasCrlf ? bodyWithEndings(text, original?.content ?? '', newline) : text;
   if (withNewline(wantedBody.replace(/\r\n?/g, '\n')) !== withNewline(text.replace(/\r\n?/g, '\n'))) {
     throw new Error('Giving the body the line endings of its file changed its text');
   }
-  if (original === null) return firstFaithful(plainDocuments(data, wantedBody, newline), data, wantedBody);
+  if (original === null) return firstFaithful(plainDocuments(data, wantedBody, newline), data, wantedBody, mark);
 
   const originalData = original.data || {};
   noteDateOnlyText(originalData, String(original.matter || ''));
   const intended = orderLike(originalData, await datesAsStored(originalData, data, schemas));
   return firstFaithful([
-    ...preservingDocuments(original, originalRaw, intended, wantedBody, newline),
+    ...preservingDocuments(original, originalText, intended, wantedBody, newline),
     ...plainDocuments(intended, wantedBody, newline),
-  ], intended, wantedBody);
+  ], intended, wantedBody, mark);
 }
 
 /**
@@ -587,13 +605,14 @@ function preservingDocuments(original, originalRaw, intended, body, newline) {
 }
 
 /**
- * The first document that parses back to exactly `data` and `body`. None of
+ * The first document that, after `mark` (the file's byte order mark, if any),
+ * parses back to exactly `data` and `body`. None of
  * them is written unchecked: when none holds the data, the save fails loudly
  * rather than writing something else.
  */
-function firstFaithful(documents, data, body) {
+function firstFaithful(documents, data, body, mark = '') {
   for (const document of documents) {
-    if (document !== null && frontmatterMatches(document, data, body)) return document;
+    if (document !== null && frontmatterMatches(mark + document, data, body)) return mark + document;
   }
   throw new Error('This entry cannot be written as markdown frontmatter without changing its data or body');
 }

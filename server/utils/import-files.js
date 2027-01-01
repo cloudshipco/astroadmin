@@ -18,7 +18,7 @@
 
 import fs from 'fs/promises';
 import path from 'path';
-import { parseFrontmatter } from './content-format.js';
+import { parseFrontmatter, parseJsonText } from './content-format.js';
 import { getConfig } from '../config.js';
 import { loadSchemas } from './collections.js';
 import { activeStoreMode } from './content-store.js';
@@ -52,7 +52,7 @@ async function collectGlobCollectionEntries(name, schema, i18nConfig) {
     let body;
     if (ext === '.json') {
       type = 'data';
-      data = JSON.parse(raw);
+      data = parseJsonText(raw);
       body = null;
     } else {
       type = 'content';
@@ -90,7 +90,7 @@ async function collectFileCollectionEntries(name, loaderFilePath) {
     return [];
   }
 
-  const arr = JSON.parse(raw);
+  const arr = parseJsonText(raw);
   if (!Array.isArray(arr)) return [];
 
   return arr.map((item, index) => {

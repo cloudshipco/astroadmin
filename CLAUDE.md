@@ -676,6 +676,12 @@ large upload to any express server can stall for good. Most run server-less and 
   least half its lines end so (`lineEndingOf`, `bodyWithEndings` in `content-format.js`). The result
   is still checked by parsing it back, the body compared with its endings, never normalised on
   both sides. New entries and LF files are as before; JSON keeps its own (`detectJsonStyle`). <1 s.
+- `bun tests/byte-order-mark.test.js` — content files starting with a UTF-8 byte order mark (#112),
+  through the real app. Astro refuses one in JSON (`glob()` and `file()` both call `JSON.parse`), so
+  the site cannot be built: the entry opens, a save keeps the mark and changes only what was
+  edited, and its validation, live and at the checked commit, always says why
+  (`BYTE_ORDER_MARK_ISSUE`), except where a `file()` collection has its own `parser`. JSON content is
+  parsed by `parseJsonText` alone. Markdown with the mark is valid, as to Astro, and keeps it. <1 s.
 - `bun tests/cli-dev.test.js` — `astroadmin dev` starts Astro on the port in
   `preview.url` (warning when it cannot), and stopping it frees that port even when
   Astro 7 detects an agent and would daemonise (`--ignore-lock`). ~15 s; ports 3727,
