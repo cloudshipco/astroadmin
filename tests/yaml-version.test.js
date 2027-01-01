@@ -139,6 +139,14 @@ try {
     });
   }
 
+  await check('write: text that looks like a number or a date, as a key', async () => {
+    const wanted = { title: 'T', group: Object.fromEntries(TEXTS.map((text) => [text, 'value'])) };
+    await save('pages', 'keys', wanted);
+    const { jsYaml, installed, yamlText } = readAsAstro('keys');
+    assert.deepStrictEqual(jsYaml, wanted, `js-yaml 4 reads\n${yamlText}`);
+    assert.deepStrictEqual(installed, wanted, `the installed Astro reads\n${yamlText}`);
+  });
+
   const UNTOUCHED = `---
 title: Before
 opens: 12:30
