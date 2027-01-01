@@ -18,7 +18,7 @@
 
 import { loadSchemas } from './collections.js';
 import { readContent } from './content.js';
-import { parseFrontmatter } from './content-format.js';
+import { hasByteOrderMark, parseFrontmatter, parseJsonText } from './content-format.js';
 import { IMAGE_MARKER } from './schema-parser.js';
 import { askSchema } from './ask-schema.js';
 import { findIssues } from './issue-sentences.js';
@@ -200,6 +200,24 @@ export async function validateAgainstSchema(collectionSchema, data) {
   return issues.length === 0 ? { status: 'valid', issues: [] } : { status: 'invalid', issues };
 }
 
+/**
+ * Astro reads a JSON file with JSON.parse, which refuses a byte order mark, so
+ * one in any entry fails the whole site's build, however valid its data is.
+ */
+const BYTE_ORDER_MARK_ISSUE = {
+  path: '',
+  message: 'The JSON file this is stored in starts with an invisible character (a byte order mark), and the site cannot be built with it. Save the file again as UTF-8 without a byte order mark.',
+};
+
+/** A validation with more issues, each once. One that stays without issues is as it was. */
+function withIssues(validation, extraIssues) {
+  const issues = [...validation.issues];
+  for (const extra of extraIssues) {
+    if (!issues.some((issue) => issue.path === extra.path && issue.message === extra.message)) issues.push(extra);
+  }
+  return issues.length === 0 ? validation : { status: 'invalid', issues };
+}
+
 // Bounds on a save's candidate list: it is the client's, so it is untrusted.
 const MAX_BLANK_CANDIDATES = 1000;
 const MAX_BLANK_PATH_LENGTH = 1000;
@@ -338,7 +356,8 @@ export async function validateStoredEntry(collection, slug, locale = null) {
   }
 
   const entry = await readContent(collection, slug, locale);
-  return validateAgainstSchema(schemas[collection], entry.data);
+  const validation = await validateAgainstSchema(schemas[collection], entry.data);
+  return withIssues(validation, entry.byteOrderMark ? [BYTE_ORDER_MARK_ISSUE] : []);
 }
 
 /**
@@ -368,15 +387,17 @@ export function findImageFields(node, value, issuePath = [], found = []) {
 
 /**
  * A committed file's text as its data (and a markdown body), or the problem
- * with reading it, in our words.
+ * with reading it, in our words. A JSON file with a byte order mark is both:
+ * its data can be read here, and Astro refuses it.
  * @param {string} file - the file's path, for its extension
  * @param {string} text
- * @returns {{data: *, body: string|null} | {issue: {path: string, message: string}}}
+ * @returns {{data?: *, body?: string|null, issue?: {path: string, message: string}}}
  */
 export function parseCommittedText(file, text) {
   if (/\.json$/i.test(file)) {
     try {
-      return { data: JSON.parse(text), body: null };
+      const data = parseJsonText(text);
+      return { data, body: null, ...(hasByteOrderMark(text) ? { issue: BYTE_ORDER_MARK_ISSUE } : {}) };
     } catch (error) {
       const position = /line (\d+) column (\d+)/.exec(error.message);
       return { issue: { path: '', message: position ? `This entry's JSON is not valid (line ${position[1]}, column ${position[2]}).` : "This entry's JSON is not valid." } };
@@ -415,7 +436,9 @@ export function parseCommittedText(file, text) {
  */
 export async function validateCommittedText({ schemas, collection, file, text, itemId = null, extraIssues = [] }) {
   const parsed = parseCommittedText(file, text);
-  if (parsed.issue) return { status: 'invalid', issues: [parsed.issue, ...extraIssues] };
+  if (parsed.issue && !('data' in parsed)) return { status: 'invalid', issues: [parsed.issue, ...extraIssues] };
+  // A file() collection's own parser may read a file that Astro's would not.
+  const fileIssues = parsed.issue && schemas?.[collection]?.loaderHasParser !== true ? [parsed.issue] : [];
   let data = parsed.data;
   if (itemId !== null) {
     data = fileLoaderItems(data).find((item) => item.id === itemId)?.data;
@@ -425,10 +448,5 @@ export async function validateCommittedText({ schemas, collection, file, text, i
   const validation = schemas
     ? await validateAgainstSchema(schemas[collection], data)
     : { status: 'unchecked', issues: [], reason: 'The schemas at the checked commit could not be loaded.' };
-  const issues = [...validation.issues];
-  for (const extra of extraIssues) {
-    if (!issues.some((issue) => issue.path === extra.path && issue.message === extra.message)) issues.push(extra);
-  }
-  if (validation.status === 'unchecked' && issues.length === 0) return validation;
-  return issues.length === 0 ? { status: 'valid', issues: [] } : { status: 'invalid', issues };
+  return withIssues(validation, [...fileIssues, ...extraIssues]);
 }

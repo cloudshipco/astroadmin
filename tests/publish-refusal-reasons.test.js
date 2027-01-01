@@ -229,6 +229,14 @@ try {
     assert.match(entries[0].issues[0].message, /^This entry's JSON is not valid/);
   });
 
+  await check('a data entry whose valid JSON starts with a byte order mark: the entry, and why (#112)', async () => {
+    const body = await refuse('byte-order-mark', { 'src/content/authors/bob.json': '\uFEFF{ "name": "Bob" }\n' }, { logged: ['DataCollectionEntryParseError'] });
+    const entries = entriesOf(body);
+    assert.deepEqual(entries.map(({ collection, slug }) => ({ collection, slug })), [{ collection: 'authors', slug: 'bob' }]);
+    assert.equal(entries[0].issues.length, 1, JSON.stringify(entries[0].issues));
+    assert.match(entries[0].issues[0].message, /byte order mark/);
+  });
+
   await check('the entry is read at the checked commit, not from the working tree', async () => {
     git('checkout', '-q', '-f', '-B', 'case-committed', 'main');
     writeFile('src/content/pages/about.md', '---\ntitle: About\nlink: /home/elsewhere\n---\n');

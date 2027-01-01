@@ -14,6 +14,7 @@ import { fileURLToPath } from 'url';
 // child processes come and go can lose its completion (CLAUDE.md).
 import fs from 'fs';
 import zodToJsonSchema from 'zod-to-json-schema';
+import { parseJsonText } from './content-format.js';
 import { isKeyedCollection } from './file-loader-items.js';
 import { IMAGE_KEY, REFERENCE_KEY } from './schema-stand-ins.js';
 import { DATE_ZOD, isDateNode } from './content-dates.js';
@@ -56,7 +57,7 @@ export function isObjectFile(projectRoot, loaderFilePath) {
   if (typeof loaderFilePath !== 'string') return false;
   try {
     const filePath = path.isAbsolute(loaderFilePath) ? loaderFilePath : path.resolve(projectRoot, loaderFilePath);
-    return isKeyedCollection(JSON.parse(fs.readFileSync(filePath, 'utf-8')));
+    return isKeyedCollection(parseJsonText(fs.readFileSync(filePath, 'utf-8')));
   } catch {
     return false;
   }

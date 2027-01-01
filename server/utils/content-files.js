@@ -21,7 +21,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { getConfig } from '../config.js';
-import { orderLike, parseFrontmatter, serializeJson, serializeMarkdown } from './content-format.js';
+import { hasByteOrderMark, orderLike, parseFrontmatter, parseJsonText, serializeJson, serializeMarkdown } from './content-format.js';
 import { setOwn } from './content-dates.js';
 import { fileEntryId, fileLoaderItems, isEntryKey, isKeyedCollection } from './file-loader-items.js';
 import { loadSchemas } from './collections.js';
@@ -173,7 +173,7 @@ async function readFileCollection({ filePath, hasParser = false }) {
   assertEditableFile(filePath);
   const raw = await readExistingText(filePath);
   if (raw === null) return { parsed: [], raw: null };
-  const parsed = JSON.parse(raw);
+  const parsed = parseJsonText(raw);
   if (Array.isArray(parsed)) return { parsed, raw };
   if (!isKeyedCollection(parsed)) {
     throw new Error(`File collection is neither an array nor an object: ${filePath}`);
@@ -277,6 +277,10 @@ async function readExistingText(filePath) {
 // CRUD
 // ---------------------------------------------------------------------------
 
+/**
+ * `byteOrderMark`, of a JSON entry: whether its file starts with one and is
+ * read by Astro, which refuses it (a file() collection's own parser may not).
+ */
 export async function readContent(collection, slug, locale = null) {
   sanitizePath(collection);
   sanitizePath(slug);
@@ -295,18 +299,20 @@ export async function readContent(collection, slug, locale = null) {
 
   const raw = await fs.readFile(filePath, 'utf-8');
   if (path.extname(filePath).toLowerCase() === '.json') {
-    return { type: 'data', data: JSON.parse(raw), body: null, filePath, locale };
+    return { type: 'data', data: parseJsonText(raw), body: null, filePath, locale, byteOrderMark: hasByteOrderMark(raw) };
   }
   const parsed = parseFrontmatter(raw);
   return { type: 'content', data: parsed.data, body: parsed.content, filePath, locale };
 }
 
 async function readFileCollectionEntry(info, entryId) {
-  const entry = findFileEntry((await readFileCollection(info)).parsed, entryId);
+  const { parsed, raw } = await readFileCollection(info);
+  const entry = findFileEntry(parsed, entryId);
   if (!entry) {
     throw new Error(`Content not found: ${entryId}`);
   }
-  return { type: 'data', data: entry.data, body: null, filePath: info.filePath, locale: null };
+  const byteOrderMark = !info.hasParser && hasByteOrderMark(raw);
+  return { type: 'data', data: entry.data, body: null, filePath: info.filePath, locale: null, byteOrderMark };
 }
 
 /**
@@ -387,7 +393,7 @@ export async function writeContent(collection, slug, { data, body, type, keepSto
     if (isJson) {
       let original = null;
       try {
-        original = originalText === null ? null : JSON.parse(originalText);
+        original = originalText === null ? null : parseJsonText(originalText);
       } catch {
         original = null;
       }
