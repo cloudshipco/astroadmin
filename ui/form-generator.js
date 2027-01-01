@@ -11,6 +11,7 @@
 import { setupFieldWidgets, decodeGalleryValue, resolveImageUrl, isPreviewableImage, isPreviewableVideo, setWidgetValue, CLEARED_ATTRIBUTE, colorToHex, colourSwatchTitle, COLOUR_NONE_ATTRIBUTE, COLOUR_CLEAR_BUTTON, fitTextareas } from './field-widgets.js';
 
 import { escapeHtml, textareaContent } from './escape-html.js';
+import { joinPath, pathSegments } from './field-path.js';
 // The keywords the schema parser marks a real date, a file() entry's id and
 // Astro's image() with (shared with the server).
 import { DATE_MARKER, ENTRY_ID_MARKER, IMAGE_MARKER } from './schema-markers.js';
@@ -56,12 +57,10 @@ export function generateForm(schema, data = {}, entryName = null) {
     // Hidden fields are rendered as hidden inputs to preserve data. JSON-encode
     // every value, not just objects: a hidden input has no type to read back, so a
     // plain-string encoding would return a number or boolean as "4" / "true".
-    // In the schema's place, so a new entry's keys keep the schema's order, and
-    // named by the key itself (data-literal-key): read as a path, a key such as
-    // `a.b` was saved as `{a: {b}}`.
+    // In the schema's place, so a new entry's keys keep the schema's order.
     if (fieldSchema.hidden) {
       if (value !== undefined && value !== null) {
-        formHtml.push(`<input type="hidden" name="${escapeHtml(fieldName)}" value="${jsonAttr(value)}" data-json="true" data-literal-key>`);
+        formHtml.push(`<input type="hidden" name="${escapeHtml(joinPath('', fieldName))}" value="${jsonAttr(value)}" data-json="true">`);
       }
       continue;
     }
@@ -80,7 +79,7 @@ export function generateForm(schema, data = {}, entryName = null) {
     const fieldHtml = generateField(fieldName, fieldSchema, value, '', {
       siblingData: data,
       siblingProps: schema.properties,
-      originalPath: carried?.from ?? null,
+      originalPath: carried ? joinPath('', carried.from) : null,
     });
     formHtml.push(fieldHtml);
   }
@@ -114,7 +113,7 @@ function fieldAccess(rawSchema, entryName, { missing }) {
 function generateReadOnlyField(name, rawSchema, value) {
   const schema = unwrapNullable(rawSchema);
   return `
-    <div class="form-group" data-readonly-field="${escapeHtml(name)}">
+    <div class="form-group" data-readonly-field="${escapeHtml(joinPath('', name))}">
       <span class="form-label">${getFieldLabel(name, schema)}</span>
       <div class="form-readonly-value">${escapeHtml(readOnlyText(value, schema))}</div>
       <span class="form-help form-help-after">This is fixed for this entry and cannot be changed here.</span>
@@ -165,7 +164,7 @@ export function generateFields(properties, data = {}, options = {}) {
         siblingProps: properties,
         idPrefix,
         pickerVariant,
-        originalPath: carried ? (path ? `${path}.${carried.from}` : carried.from) : null,
+        originalPath: carried ? joinPath(path, carried.from) : null,
       });
     })
     .join('\n');
@@ -448,7 +447,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
   // carriedOverAlts): what an untouched control saves.
   const originalPathAttribute = originalPath ? `data-original-path="${escapeHtml(originalPath)}"` : '';
   const schema = unwrapNullable(rawSchema);
-  const fullPath = path ? `${path}.${name}` : name;
+  const fullPath = joinPath(path, name);
   const id = idPrefix + fullPath.replace(/\./g, '_').replace(/\[/g, '_').replace(/\]/g, '');
   // A nullable field renders as its non-null type, whose empty control would
   // save ''. `data-nullable` lets extractFields save null for a control the
@@ -701,7 +700,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     // renders last silently wins.
     const explicitAlt = findAltProperty(name, siblingProps);
     const altKey = builtinAltKey(name, siblingData);
-    const altInput = explicitAlt ? null : { name: path ? `${path}.${altKey}` : altKey, value: siblingData[altKey] || '' };
+    const altInput = explicitAlt ? null : { name: joinPath(path, altKey), value: siblingData[altKey] || '' };
     return generateImageField(name, schema, value, fullPath, id, altInput, pickerVariant, nullableAttributes);
   }
 
@@ -2075,8 +2074,7 @@ function renderedKeys(element, path, storedPath) {
   };
   element.querySelectorAll('[data-original-path]').forEach((control) => add(control.getAttribute('data-original-path'), storedPath));
   element.querySelectorAll('[name]').forEach((control) => {
-    if (control.hasAttribute('data-literal-key')) keys.add(control.getAttribute('name'));
-    else add(control.getAttribute('name'), path);
+    add(control.getAttribute('name'), path);
   });
   element.querySelectorAll('[data-field]').forEach((child) => add(child.dataset.field, path));
   element.querySelectorAll('[data-object-field]').forEach((child) => add(child.dataset.objectField, path));
@@ -2137,12 +2135,7 @@ function orderLikeForm(container, data, restored) {
     }
   };
   container.querySelectorAll('[name], [data-field], [data-object-field]').forEach((element) => {
-    const name = element.getAttribute('name');
-    if (name !== null) {
-      note(element.hasAttribute('data-literal-key') ? [name] : pathSegments(name));
-      return;
-    }
-    const path = element.getAttribute('data-field') ?? element.getAttribute('data-object-field');
+    const path = element.getAttribute('name') ?? element.getAttribute('data-field') ?? element.getAttribute('data-object-field');
     if (path) note(pathSegments(path));
   });
 
@@ -2160,7 +2153,7 @@ function orderLikeForm(container, data, restored) {
     for (const key of keys) delete value[key];
     for (const [key, child] of entries) {
       defineOwn(value, key, child);
-      reorder(child, `${parent}\u0000${key}`, path ? `${path}.${key}` : key);
+      reorder(child, `${parent}\u0000${key}`, joinPath(path, key));
     }
   };
   reorder(data, '', '');
@@ -2177,14 +2170,11 @@ function readFields(container) {
   // Hidden fields carrying JSON
   // (by path: a non-string const can sit in a block or an object)
   container.querySelectorAll('input[type="hidden"][data-json="true"]').forEach(input => {
-    const put = input.hasAttribute('data-literal-key')
-      ? (value) => defineOwn(data, input.name, value)
-      : (value) => setNestedValue(data, input.name, value);
     try {
-      put(JSON.parse(input.value));
+      setNestedValue(data, input.name, JSON.parse(input.value));
     } catch (e) {
       console.error('Failed to parse JSON field:', input.name, e);
-      put(input.value);
+      setNestedValue(data, input.name, input.value);
     }
   });
 
@@ -2675,7 +2665,7 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
   );
 
   for (const key of Object.keys(obj)) {
-    const keyPath = path ? `${path}.${key}` : key;
+    const keyPath = joinPath(path, key);
     if (kept?.has(keyPath) || extras.unrendered?.get(obj)?.has(key)) continue;
     const value = obj[key];
     const isRequired = required.has(key);
@@ -2733,20 +2723,6 @@ function getNestedValue(obj, path) {
 }
 
 /**
- * A control's path (`blocks[1].years.2024`) as its segments (['blocks', 1,
- * 'years', '2024']): a bracketed one is a list index, a number; every other is
- * an object key, a string, number-like or not. The one place a path is read:
- * taking any number for an index saved an edited `years.2024` as a list of
- * 2,024 nulls.
- * @param {string} path
- * @returns {Array<string|number>}
- */
-export function pathSegments(path) {
-  return [...path.matchAll(/\[(\d+)\]|[^.[\]]+/g)]
-    .map((match) => (match[1] !== undefined ? Number(match[1]) : match[0]));
-}
-
-/**
  * Set nested value in object using dot notation and array brackets
  */
 function setNestedValue(obj, path, value) {
@@ -2772,7 +2748,7 @@ function setNestedValue(obj, path, value) {
     }
   }
 
-  current[keys[keys.length - 1]] = value;
+  defineOwn(current, keys[keys.length - 1], value);
 }
 
 /**

@@ -116,6 +116,7 @@ The value of `data-aa-field` is the editor control's form name, exactly:
 | One string in a list of strings | `credentials[2]` |
 | A field of an item in a list of one-property objects | `points[0].text` |
 | A Markdown entry's body | `body` |
+| A field whose own name holds a `.`, `[` or `]` | that character as `%2E`, `%5B` or `%5D`: `'meta.title'` is `meta%2Etitle` |
 
 Only controls have names. A nested object (`hero`), a whole block
 (`blocks[2]`), a list of strings (`credentials`) and a single item of a list

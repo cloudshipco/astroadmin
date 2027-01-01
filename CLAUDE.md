@@ -88,8 +88,11 @@ it only where the real zod refuses it at exactly its path and accepts it absent
 Verify a change here in a real browser too (recipe below): Chrome normalises values that
 happy-dom does not (`datetime-local` `.100` reads back as `.1`).
 
-(7) **Only a bracketed path segment (`[0]`) is a list index**; `2024` is an object key (split
-with `pathSegments`), or an edit saves two thousand nulls. (8) **A stored key the schema does
+(7) **Only a bracketed path segment (`[0]`) is a list index**; `2024` is an object key, or an edit
+saves two thousand nulls. **A path is put together and split only by `ui/field-path.js`**
+(`joinPath`, `pathSegments`; the server uses it too): a `.`, `[` or `]` inside a KEY is written
+`%2E`/`%5B`/`%5D`, so `'meta.title'` is never `meta: { title }` (#112). Never write
+`${path}.${key}` for a key of the schema's. (8) **A stored key the schema does
 not render is kept** in every bound container (`keepUnrendered`) unless its schema is strict;
 an old alt key goes only when its text was moved or cleared. (9) A select on "Choose..."
 (`data-choose`) reads as absent, required or not.
@@ -252,7 +255,7 @@ large upload to any express server can stall for good. Most run server-less and 
   and absent where optional (`cleanEmptyValues` turns a `""` at a nullable-number key into
   null or removes it: no number accepts `""`); a required object's required numbers start
   at 0; a new object's keys follow the form's order (`orderLikeForm`); a hidden schema field
-  is read under its own key (`data-literal-key`: a hidden `a.b` used to be lost). <1 s.
+  is read under its own key (a hidden `a.b` used to be lost). <1 s.
 - `bun tests/literal-fields.test.js` — a union of literals, or an enum holding a non-string,
   is a select whose option values are JSON, read back typed (`data-value-type="json"`),
   with "Not set" for null, a stored non-choice shown as its own option, and "Choose..."
@@ -834,6 +837,10 @@ queue, so the old body is never written back.
   read-only only in an entry with no id (`isEntryIdentityField`; a new entry starts with
   `id`, else `slug`). Control: a slug beside an id is ordinary data and its edit is
   saved. Real parser, app and renderer. ~1 s.
+- `bun tests/dotted-keys.test.js` — a key holding a dot or a bracket is one key (#112), through the
+  real app on zod 4 and 3 (`tests/helpers/editor-site.js`: a throwaway JSON site opened, edited and
+  saved as the dashboard does): `'meta.title'` beside a real `meta: { title }`, `'v1.2'`, `'list[0]'`,
+  `'tags]'`, at every depth, hidden, read-only, blank in a block, and named by a schema problem. ~1 s.
 - Added 2026-12-28 (plans/2026-12-28-backlog-wave-4.md); each file's header has the detail:
   - `media-metadata` / `media-location` (#105): uploads, and changed media at Publish/Commit, lose
     their location, serials and owner by same-length edits in place (offsets in MPF, AVIF and

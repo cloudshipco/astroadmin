@@ -45,7 +45,7 @@ const FAST_TESTS = [
   'git-commit-route', 'media-location', 'media-metadata', 'new-entry-browser', 'media-warnings',
   'schema-parser-isolation', 'two-zods', 'nested-dates', 'file-object-collection',
   'single-entry', 'card-blocks', 'plain-warnings', 'unrendered-keys', 'library-images-plugin',
-  'field-paths', 'single-entry-translations',
+  'field-paths', 'dotted-keys', 'single-entry-translations',
   'content-files', 'content-round-trip', 'serializer-fidelity', 'save-body', 'save-order',
   'file-entry-id', 'file-entry-keys', 'export-files', 'import-files',
   'form-generator', 'collection-label', 'extract-fields', 'untouched-fields', 'untouched-structure',
