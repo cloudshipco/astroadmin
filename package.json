@@ -53,6 +53,7 @@
     "express-rate-limit": "^7.4.1",
     "express-session": "^1.18.1",
     "gray-matter": "^4.0.3",
+    "js-yaml": "^4.3.2",
     "multer": "^2.5.0",
     "picomatch": "^4.0.7",
     "simple-git": "^4.0.2",

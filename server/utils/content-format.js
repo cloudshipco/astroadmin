@@ -25,20 +25,53 @@
  */
 
 import matter from 'gray-matter';
+import { DEFAULT_SCHEMA, Type, dump, load } from 'js-yaml';
 import { MAX_ROW_COMPARISONS, datesAsStored, dumpWithDateOnly, hasOwn, isPlainObject, noteDateOnlyText, setOwn } from './content-dates.js';
 
 export { isPlainObject };
 
 const DEFAULT_INDENT = '  ';
+
 /**
- * Parse a markdown file's frontmatter. Always pass an options object: called
- * without one, gray-matter caches by input text, so after a parse of invalid
- * frontmatter throws, the next parse of the same text returns data {} and the
- * whole file as the body, which a save would then write back.
+ * Whether text that js-yaml 4 would write unquoted is quoted all the same:
+ * - what the `yaml` package, which Astro reads with since 7.3.8, takes for a
+ *   number (`+.5`, `1e999`) or a date (`2024-1-2`) and js-yaml 4 does not;
+ * - text with a comma, colon or bracket, which js-yaml 3 quoted: existing files
+ *   have it quoted, and an edit to one row of a list writes them all again.
+ */
+function needsQuotes(text) {
+  return (/\d/.test(text) && !Number.isNaN(Number(text)))
+    || /^\d{4}-\d{1,2}-\d{1,2}(?:(?:[Tt]|[ \t]+)\d[\d:.]*[ \t]*(?:Z|[-+][\d:]+)?)?$/.test(text)
+    || /[,:[\]{}]/.test(text);
+}
+
+// js-yaml quotes text that one of its schema's types would read as something
+// else, so a type that claims the text above has it quoted. For writing only.
+const WRITING_SCHEMA = DEFAULT_SCHEMA.extend({
+  implicit: [new Type('tag:astroadmin,2027:quoted', { kind: 'scalar', resolve: needsQuotes })],
+});
+
+/**
+ * The one YAML engine for frontmatter: js-yaml 4, which reads as Astro does
+ * (YAML 1.2). gray-matter's own is js-yaml 3 (YAML 1.1), to which an unquoted
+ * `12:30` is the number 750 and `010` is 8, and which writes the text "08"
+ * unquoted, a number to Astro (#110).
+ */
+const yamlEngine = {
+  parse: (yamlText) => load(yamlText),
+  stringify: (data) => dump(data, { schema: WRITING_SCHEMA }),
+};
+
+/**
+ * Parse a markdown file's frontmatter; nothing else may call matter(), which
+ * without these options reads YAML 1.1. Called with no options at all it also
+ * caches by input text, so after a parse of invalid frontmatter throws, the
+ * next parse of the same text returns data {} and the whole file as the body,
+ * which a save would then write back; and callers share the parsed data.
  * @param {string} raw
  */
 export function parseFrontmatter(raw) {
-  return matter(raw, {});
+  return matter(raw, { engines: { yaml: yamlEngine } });
 }
 
 /**
@@ -367,15 +400,13 @@ function splitTopLevelKeys(yamlText) {
   return { preamble, segments };
 }
 
-// gray-matter's own YAML engine (js-yaml's safeDump / safeLoad). The
-// serialiser calls it directly rather than through matter.stringify(body,
-// data), which PARSES `body` as a file first: a body that itself began with a
-// `---` block had its keys merged into the data (or threw on invalid YAML),
-// and the dumped YAML was trim()med, losing a keep-chomp scalar's final
-// newlines.
-const yamlEngine = matter.engines.yaml;
+// The serialiser calls yamlEngine directly rather than through
+// matter.stringify(body, data), which PARSES `body` as a file first: a body
+// that itself began with a `---` block had its keys merged into the data (or
+// threw on invalid YAML), and the dumped YAML was trim()med, losing a
+// keep-chomp scalar's final newlines.
 
-/** One top-level key as gray-matter would write it, without the delimiters. */
+/** One top-level key as YAML, without the delimiters. */
 function dumpKey(key, value) {
   const single = {};
   setOwn(single, key, value);
@@ -388,9 +419,7 @@ function withNewline(text) {
 
 function frontmatterMatches(text, data, body) {
   try {
-    // A fresh options object skips gray-matter's cache, which is keyed by the
-    // input text and shares the parsed data object between callers.
-    const parsed = matter(text, {});
+    const parsed = parseFrontmatter(text);
     return sameValue(parsed.data, data) && withNewline(parsed.content) === withNewline(body);
   } catch {
     return false;
@@ -400,7 +429,7 @@ function frontmatterMatches(text, data, body) {
 /**
  * Serialise a markdown entry as the replacement for `originalRaw`: keys in
  * their original order, unchanged keys in their original text, dates kept as
- * dates. Without an original (a new entry) it is gray-matter's own output.
+ * dates. Without an original (a new entry) the whole data is dumped afresh.
  * @param {string} body
  * @param {Object} data
  * @param {string|null} originalRaw
@@ -413,7 +442,7 @@ export async function serializeMarkdown(body, data, originalRaw = null, { schema
   if (typeof originalRaw !== 'string') {
     const intended = await datesAsStored(undefined, data, schemas);
     // Key by key, so a date-only Date is written date-only; the same text as
-    // gray-matter's otherwise.
+    // the plain dump otherwise.
     const keyByKey = Object.keys(intended).length === 0
       ? null
       : frontmatterDocument(Object.entries(intended).map(([key, value]) => dumpKey(key, value)).join('\n'), text);
@@ -422,7 +451,7 @@ export async function serializeMarkdown(body, data, originalRaw = null, { schema
 
   let original;
   try {
-    original = matter(originalRaw, {});
+    original = parseFrontmatter(originalRaw);
   } catch {
     return firstFaithful(plainDocuments(data, text), data, text);
   }

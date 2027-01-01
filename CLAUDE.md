@@ -659,6 +659,16 @@ large upload to any express server can stall for good. Most run server-less and 
   stays a string, a changed one in a non-coerced `z.date()` is written as a date), a NEW value in a schema date field is written as an unquoted date, and a new
   entry in a JSON-only glob() collection is a `.json` file. Every preserved rendering is
   parsed back and compared; on any mismatch the plain serialisation is written.
+- `bun tests/yaml-version.test.js` — frontmatter means the same to the editor as to the site
+  (#110), through the real app. AstroAdmin reads and writes it with js-yaml 4 (`yamlEngine` in
+  `content-format.js`; only `parseFrontmatter` calls `matter()`), never gray-matter's own js-yaml
+  3: to that an unquoted `12:30` is 750 and `010` is 8, and it writes the text `"08"` unquoted, a
+  number to Astro. Astro read with js-yaml 4 up to 7.3.5 and reads with the `yaml` package
+  (1.2 core, plus timestamps) since 7.3.8, so every reading and every saved text is checked
+  against both. Text only `yaml` takes for a number or date (`2024-1-2`, `+.5`, `1e999`) is quoted
+  by `WRITING_SCHEMA`, as is text with a comma, colon or bracket, which js-yaml 3 quoted: without
+  it an edit to one row of a list changes the quoting of the others. Untouched values keep their
+  bytes; an unquoted `12:30` passes a `z.string()` warning check and fails a `z.number()`. <1 s.
 - `bun tests/cli-dev.test.js` — `astroadmin dev` starts Astro on the port in
   `preview.url` (warning when it cannot), and stopping it frees that port even when
   Astro 7 detects an agent and would daemonise (`--ignore-lock`). ~15 s; ports 3727,
