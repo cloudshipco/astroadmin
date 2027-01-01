@@ -1,6 +1,6 @@
 # Backlog wave 4
 
-Status: built and reviewed on branch `backlog-wave-4` (from 4fb3525, 1.12.3). Pull request #107, for 1.13.0. Not released.
+Status: RELEASED as 1.13.0 (pull request #107). The decisions left open below for #46, #47 and #51 were then made and built in 1.14.0 (#108). 1.14.1 (#109) updated dependencies and took the sign-in page's script off a CDN. Every hosted editor runs 1.14.1 since 2027-01-01.
 
 Six lanes in their own worktrees, merged by one coordinator, then three fresh
 reviewers and four fix lanes.
