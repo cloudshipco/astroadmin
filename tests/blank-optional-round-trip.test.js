@@ -244,6 +244,9 @@ export const collections = {
         // A new block's optional number starts empty, so it is left out; the
         // base started it at 0, a value nobody chose.
         { path: ['blocks', 4, 'coerced'], base: 0, now: undefined },
+        // #112: an optional object of a new block that nobody filled in is
+        // absent; the base wrote it with its blank field.
+        { path: ['blocks', 4, 'meta'], base: { note: '' }, now: undefined },
       ],
       'every matrix field cleared': [
         { path: ['blocks', 0, 'minOpt'], base: '', now: undefined },

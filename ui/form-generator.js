@@ -2036,7 +2036,7 @@ function extractValues(container, schema) {
   // Strip empty optional fields, but keep required ones (see cleanEmptyValues) —
   // walking the schema so this holds at every level, not just the top.
   const blanks = [];
-  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks, unrendered });
+  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks, unrendered, untouched: untouchedObjects(container) });
   if (binding) blanks.push(...binding.restoredBlanks);
   // The cards' own, recorded by their item editors, unless the list is as stored.
   container.querySelectorAll('input[data-array-data]').forEach((input) => {
@@ -2472,6 +2472,38 @@ function structurallyEditedWithin(binding, element) {
 }
 
 /**
+ * What each object's fieldset held when it was drawn (objectState), for the
+ * objects with no stored value to go back to: those of a new entry, block,
+ * card or list row, which nothing binds.
+ * @type {WeakMap<Element, string>}
+ */
+const drawnObjects = new WeakMap();
+
+/** Everything an editor can change in an object, as one comparable string. */
+function objectState(element) {
+  return JSON.stringify([boundControls(element).map(controlState), element.querySelectorAll(LIST_ROW_SELECTOR).length]);
+}
+
+/** Record every object just drawn in `root`, before any edit. */
+function recordDrawnObjects(root) {
+  for (const element of root.querySelectorAll('[data-object-field]')) drawnObjects.set(element, objectState(element));
+}
+
+/**
+ * The paths of the new objects that are as they were drawn: nothing in them
+ * filled in, or all of it put back. A bound one is settled by its stored value
+ * (applyOriginalValues).
+ * @param {HTMLElement} container
+ * @returns {Set<string>}
+ */
+function untouchedObjects(container) {
+  const binding = boundContainers.get(container);
+  return new Set([...container.querySelectorAll('[data-object-field]')]
+    .filter((element) => !binding?.containers.has(element) && drawnObjects.get(element) === objectState(element))
+    .map(containerPath));
+}
+
+/**
  * Put the stored value back for everything the editor has not changed.
  * Containers first, outermost first: an unchanged container yields its stored
  * value whole (null, an unrendered key, an item's every field), and nothing
@@ -2642,6 +2674,10 @@ function toNumber(value) {
  *   blankOptionalPaths).
  * @param {?Map<object, Set<string>>} [extras.unrendered] - The stored keys put
  *   back in an object because the form does not show them (keepUnrendered).
+ * @param {?Set<string>} [extras.untouched] - Paths of new objects still as they
+ *   were drawn (untouchedObjects). Each is removed, blocks included, where the
+ *   schema proves its key optional: saved, its blank required text and its
+ *   defaults would turn on something the editor never asked for (#112).
  */
 export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = null, path = '', extras = {}) {
   // A nullable node ({anyOf: [<node>, {type: 'null'}]} or type: [x, 'null'])
@@ -2687,6 +2723,10 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
     if (kept?.has(keyPath) || extras.unrendered?.get(obj)?.has(key)) continue;
     const value = obj[key];
     const isRequired = required.has(key);
+    if (schemaKnown && !isRequired && extras.untouched?.has(keyPath)) {
+      delete obj[key];
+      continue;
+    }
     if (extras.constants?.has(keyPath)) {
       if (schemaKnown && !isRequired) delete obj[key];
       continue;
@@ -2787,6 +2827,7 @@ export function setupFieldHandlers(container, onChange) {
 
   setupFieldWidgets(container, onChange);
   setupArrayHandlers(container, onChange);
+  recordDrawnObjects(container);
 }
 
 /**
@@ -2855,6 +2896,7 @@ function setupBlockHandlers(formElement, onBlockChange) {
 
       // Get the newly added block and expand it
       const newBlockEl = blocksList.lastElementChild;
+      recordDrawnObjects(newBlockEl);
       newBlockEl.classList.remove('collapsed');
       const icon = newBlockEl.querySelector('.block-expand-icon');
       if (icon) icon.textContent = '▼';
@@ -3001,6 +3043,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
       `;
 
       arrayField.insertBefore(newItem, e.target);
+      recordDrawnObjects(newItem);
       if (onBlockChange) onBlockChange();
     }
   });

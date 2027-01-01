@@ -95,7 +95,11 @@ saves two thousand nulls. **A path is put together and split only by `ui/field-p
 `${path}.${key}` for a key of the schema's. (8) **A stored key the schema does
 not render is kept** in every bound container (`keepUnrendered`) unless its schema is strict;
 an old alt key goes only when its text was moved or cleared. (9) A select on "Choose..."
-(`data-choose`) reads as absent, required or not.
+(`data-choose`) reads as absent, required or not. (10) **An optional object nobody filled in is
+absent** (`untouchedObjects`, #112): a new entry, block, card or row is not bound, so each
+object's state is recorded as it is drawn (`recordDrawnObjects`), and one still in that state is
+dropped where the schema proves its key optional, defaults and ticked boxes included. Code that
+adds fields to a form calls `recordDrawnObjects` on them.
 
 Three invariants that are easy to break and fail silently:
 
@@ -256,6 +260,9 @@ large upload to any express server can stall for good. Most run server-less and 
   null or removes it: no number accepts `""`); a required object's required numbers start
   at 0; a new object's keys follow the form's order (`orderLikeForm`); a hidden schema field
   is read under its own key (a hidden `a.b` used to be lost). <1 s.
+- `bun tests/new-optional-object.test.js` — rule (10), zod 4 and 3, each save judged by the site's
+  zod: untouched, or filled in and emptied, is absent in a new entry, block, card and row; any
+  field filled, box unticked or row added saves it; controls: a required object, stored entries. ~1 s.
 - `bun tests/literal-fields.test.js` — a union of literals, or an enum holding a non-string,
   is a select whose option values are JSON, read back typed (`data-value-type="json"`),
   with "Not set" for null, a stored non-choice shown as its own option, and "Choose..."
