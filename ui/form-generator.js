@@ -11,6 +11,7 @@
 import { setupFieldWidgets, decodeGalleryValue, resolveImageUrl, isPreviewableImage, isPreviewableVideo, setWidgetValue, CLEARED_ATTRIBUTE, colorToHex, colourSwatchTitle, COLOUR_NONE_ATTRIBUTE, COLOUR_CLEAR_BUTTON, fitTextareas } from './field-widgets.js';
 
 import { escapeHtml, textareaContent } from './escape-html.js';
+import { joinPath, pathSegments } from './field-path.js';
 // The keywords the schema parser marks a real date, a file() entry's id and
 // Astro's image() with (shared with the server).
 import { DATE_MARKER, ENTRY_ID_MARKER, IMAGE_MARKER } from './schema-markers.js';
@@ -56,12 +57,10 @@ export function generateForm(schema, data = {}, entryName = null) {
     // Hidden fields are rendered as hidden inputs to preserve data. JSON-encode
     // every value, not just objects: a hidden input has no type to read back, so a
     // plain-string encoding would return a number or boolean as "4" / "true".
-    // In the schema's place, so a new entry's keys keep the schema's order, and
-    // named by the key itself (data-literal-key): read as a path, a key such as
-    // `a.b` was saved as `{a: {b}}`.
+    // In the schema's place, so a new entry's keys keep the schema's order.
     if (fieldSchema.hidden) {
       if (value !== undefined && value !== null) {
-        formHtml.push(`<input type="hidden" name="${escapeHtml(fieldName)}" value="${jsonAttr(value)}" data-json="true" data-literal-key>`);
+        formHtml.push(`<input type="hidden" name="${escapeHtml(joinPath('', fieldName))}" value="${jsonAttr(value)}" data-json="true">`);
       }
       continue;
     }
@@ -80,7 +79,7 @@ export function generateForm(schema, data = {}, entryName = null) {
     const fieldHtml = generateField(fieldName, fieldSchema, value, '', {
       siblingData: data,
       siblingProps: schema.properties,
-      originalPath: carried?.from ?? null,
+      originalPath: carried ? joinPath('', carried.from) : null,
     });
     formHtml.push(fieldHtml);
   }
@@ -114,7 +113,7 @@ function fieldAccess(rawSchema, entryName, { missing }) {
 function generateReadOnlyField(name, rawSchema, value) {
   const schema = unwrapNullable(rawSchema);
   return `
-    <div class="form-group" data-readonly-field="${escapeHtml(name)}">
+    <div class="form-group" data-readonly-field="${escapeHtml(joinPath('', name))}">
       <span class="form-label">${getFieldLabel(name, schema)}</span>
       <div class="form-readonly-value">${escapeHtml(readOnlyText(value, schema))}</div>
       <span class="form-help form-help-after">This is fixed for this entry and cannot be changed here.</span>
@@ -165,7 +164,7 @@ export function generateFields(properties, data = {}, options = {}) {
         siblingProps: properties,
         idPrefix,
         pickerVariant,
-        originalPath: carried ? (path ? `${path}.${carried.from}` : carried.from) : null,
+        originalPath: carried ? joinPath(path, carried.from) : null,
       });
     })
     .join('\n');
@@ -448,7 +447,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
   // carriedOverAlts): what an untouched control saves.
   const originalPathAttribute = originalPath ? `data-original-path="${escapeHtml(originalPath)}"` : '';
   const schema = unwrapNullable(rawSchema);
-  const fullPath = path ? `${path}.${name}` : name;
+  const fullPath = joinPath(path, name);
   const id = idPrefix + fullPath.replace(/\./g, '_').replace(/\[/g, '_').replace(/\]/g, '');
   // A nullable field renders as its non-null type, whose empty control would
   // save ''. `data-nullable` lets extractFields save null for a control the
@@ -661,26 +660,11 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     `;
   }
 
-  // Handle enum/select. As in literalSelect: with no value the schema's
-  // default is shown, else "Choose..." (an empty option, read as absent), and a
-  // stored value that is not a choice is its own option. Showing the first
-  // choice instead saved a value nobody chose (#99). An enum with '' among
-  // its choices needs no "Choose...": that blank choice is what it starts on.
   if (schema.enum) {
-    const shown = displayText(value === undefined ? schema.default : value);
-    const options = schema.enum.map((choice) => ({ value: choice, label: formatLabel(choice) }));
-    if (shown !== '' && !schema.enum.includes(shown)) options.unshift({ value: shown, label: shown });
-    const unchosen = !nullable && shown === '' && !schema.enum.includes('');
-    if (nullable) options.unshift({ value: '', label: 'Not set' });
-    else if (unchosen) options.unshift({ value: '', label: 'Choose...' });
     return `
       <div class="form-group">
         <label for="${id}" class="form-label">${getFieldLabel(name, schema)}</label>
-        <select name="${fullPath}" id="${id}" class="form-input" ${nullableAttributes} ${unchosen ? 'data-choose' : ''}>
-          ${options.map((option) => `
-            <option value="${escapeHtml(option.value)}" ${shown === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>
-          `).join('')}
-        </select>
+        ${enumSelect(fullPath, schema.enum, value === undefined ? schema.default : value, nullable, `id="${id}" class="form-input"`)}
       </div>
     `;
   }
@@ -701,7 +685,7 @@ function generateField(name, rawSchema, value, path = '', ctx = {}) {
     // renders last silently wins.
     const explicitAlt = findAltProperty(name, siblingProps);
     const altKey = builtinAltKey(name, siblingData);
-    const altInput = explicitAlt ? null : { name: path ? `${path}.${altKey}` : altKey, value: siblingData[altKey] || '' };
+    const altInput = explicitAlt ? null : { name: joinPath(path, altKey), value: siblingData[altKey] || '' };
     return generateImageField(name, schema, value, fullPath, id, altInput, pickerVariant, nullableAttributes);
   }
 
@@ -957,6 +941,34 @@ function literalSelect(fullPath, choices, value, attributes) {
 }
 
 /**
+ * A string enum's select, a field's or a list row's. As in literalSelect: with
+ * no value "Choose..." is shown (an empty option, read as absent; a list row
+ * holds its place, see readFields), and a stored value that is not a choice is
+ * its own option. Showing the first choice instead saved a value nobody chose
+ * (#99). An enum with '' among its choices needs no "Choose...": that blank
+ * choice is what it starts on. A nullable one starts on "Not set".
+ * @param {string} fullPath - the control's name
+ * @param {string[]} choices
+ * @param {*} value - the stored value, or the schema's default
+ * @param {boolean} nullable
+ * @param {string} attributes - the rest of the element's attributes (id, class)
+ */
+function enumSelect(fullPath, choices, value, nullable, attributes) {
+  const shown = displayText(value);
+  const options = choices.map((choice) => ({ value: choice, label: formatLabel(choice) }));
+  if (shown !== '' && !choices.includes(shown)) options.unshift({ value: shown, label: shown });
+  const unchosen = !nullable && shown === '' && !choices.includes('');
+  if (nullable) options.unshift({ value: '', label: 'Not set' });
+  else if (unchosen) options.unshift({ value: '', label: 'Choose...' });
+  return `
+        <select name="${fullPath}" ${attributes} ${nullable ? 'data-nullable' : ''} ${unchosen ? 'data-choose' : ''}>
+          ${options.map((option) => `
+            <option value="${escapeHtml(option.value)}" ${shown === option.value ? 'selected' : ''}>${escapeHtml(option.label)}</option>
+          `).join('')}
+        </select>`;
+}
+
+/**
  * Generate blocks field (array with discriminated union)
  */
 function generateBlocksField(name, schema, value, fullPath, idPrefix = '') {
@@ -1132,6 +1144,11 @@ function generateArrayItem(arrayPath, rawItemSchema, value, index, idPrefix = ''
   if (choices) {
     if (nullable && !choices.includes(null)) choices.push(null);
     return literalSelect(path, choices, value, 'class="array-item-input form-input"');
+  }
+  if (Array.isArray(itemSchema?.enum)) {
+    // An added row comes with null: the schema's default, unless null is a choice.
+    const shown = nullable ? value : value ?? itemSchema.default;
+    return enumSelect(path, itemSchema.enum, shown, nullable, 'class="array-item-input form-input"');
   }
   if (itemSchema?.type === 'boolean' && nullable) {
     return nullableBooleanSelect(path, value, 'class="array-item-input form-input"');
@@ -2019,7 +2036,7 @@ function extractValues(container, schema) {
   // Strip empty optional fields, but keep required ones (see cleanEmptyValues) —
   // walking the schema so this holds at every level, not just the top.
   const blanks = [];
-  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks, unrendered });
+  cleanEmptyValues(data, schema, false, kept, '', { constants, blanks, unrendered, untouched: untouchedObjects(container) });
   if (binding) blanks.push(...binding.restoredBlanks);
   // The cards' own, recorded by their item editors, unless the list is as stored.
   container.querySelectorAll('input[data-array-data]').forEach((input) => {
@@ -2075,8 +2092,7 @@ function renderedKeys(element, path, storedPath) {
   };
   element.querySelectorAll('[data-original-path]').forEach((control) => add(control.getAttribute('data-original-path'), storedPath));
   element.querySelectorAll('[name]').forEach((control) => {
-    if (control.hasAttribute('data-literal-key')) keys.add(control.getAttribute('name'));
-    else add(control.getAttribute('name'), path);
+    add(control.getAttribute('name'), path);
   });
   element.querySelectorAll('[data-field]').forEach((child) => add(child.dataset.field, path));
   element.querySelectorAll('[data-object-field]').forEach((child) => add(child.dataset.objectField, path));
@@ -2137,12 +2153,7 @@ function orderLikeForm(container, data, restored) {
     }
   };
   container.querySelectorAll('[name], [data-field], [data-object-field]').forEach((element) => {
-    const name = element.getAttribute('name');
-    if (name !== null) {
-      note(element.hasAttribute('data-literal-key') ? [name] : pathSegments(name));
-      return;
-    }
-    const path = element.getAttribute('data-field') ?? element.getAttribute('data-object-field');
+    const path = element.getAttribute('name') ?? element.getAttribute('data-field') ?? element.getAttribute('data-object-field');
     if (path) note(pathSegments(path));
   });
 
@@ -2160,7 +2171,7 @@ function orderLikeForm(container, data, restored) {
     for (const key of keys) delete value[key];
     for (const [key, child] of entries) {
       defineOwn(value, key, child);
-      reorder(child, `${parent}\u0000${key}`, path ? `${path}.${key}` : key);
+      reorder(child, `${parent}\u0000${key}`, joinPath(path, key));
     }
   };
   reorder(data, '', '');
@@ -2177,14 +2188,11 @@ function readFields(container) {
   // Hidden fields carrying JSON
   // (by path: a non-string const can sit in a block or an object)
   container.querySelectorAll('input[type="hidden"][data-json="true"]').forEach(input => {
-    const put = input.hasAttribute('data-literal-key')
-      ? (value) => defineOwn(data, input.name, value)
-      : (value) => setNestedValue(data, input.name, value);
     try {
-      put(JSON.parse(input.value));
+      setNestedValue(data, input.name, JSON.parse(input.value));
     } catch (e) {
       console.error('Failed to parse JSON field:', input.name, e);
-      put(input.value);
+      setNestedValue(data, input.name, input.value);
     }
   });
 
@@ -2464,6 +2472,38 @@ function structurallyEditedWithin(binding, element) {
 }
 
 /**
+ * What each object's fieldset held when it was drawn (objectState), for the
+ * objects with no stored value to go back to: those of a new entry, block,
+ * card or list row, which nothing binds.
+ * @type {WeakMap<Element, string>}
+ */
+const drawnObjects = new WeakMap();
+
+/** Everything an editor can change in an object, as one comparable string. */
+function objectState(element) {
+  return JSON.stringify([boundControls(element).map(controlState), element.querySelectorAll(LIST_ROW_SELECTOR).length]);
+}
+
+/** Record every object just drawn in `root`, before any edit. */
+function recordDrawnObjects(root) {
+  for (const element of root.querySelectorAll('[data-object-field]')) drawnObjects.set(element, objectState(element));
+}
+
+/**
+ * The paths of the new objects that are as they were drawn: nothing in them
+ * filled in, or all of it put back. A bound one is settled by its stored value
+ * (applyOriginalValues).
+ * @param {HTMLElement} container
+ * @returns {Set<string>}
+ */
+function untouchedObjects(container) {
+  const binding = boundContainers.get(container);
+  return new Set([...container.querySelectorAll('[data-object-field]')]
+    .filter((element) => !binding?.containers.has(element) && drawnObjects.get(element) === objectState(element))
+    .map(containerPath));
+}
+
+/**
  * Put the stored value back for everything the editor has not changed.
  * Containers first, outermost first: an unchanged container yields its stored
  * value whole (null, an unrendered key, an item's every field), and nothing
@@ -2634,6 +2674,10 @@ function toNumber(value) {
  *   blankOptionalPaths).
  * @param {?Map<object, Set<string>>} [extras.unrendered] - The stored keys put
  *   back in an object because the form does not show them (keepUnrendered).
+ * @param {?Set<string>} [extras.untouched] - Paths of new objects still as they
+ *   were drawn (untouchedObjects). Each is removed, blocks included, where the
+ *   schema proves its key optional: saved, its blank required text and its
+ *   defaults would turn on something the editor never asked for (#112).
  */
 export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = null, path = '', extras = {}) {
   // A nullable node ({anyOf: [<node>, {type: 'null'}]} or type: [x, 'null'])
@@ -2675,10 +2719,14 @@ export function cleanEmptyValues(obj, schemaNode, isBlockItem = false, kept = nu
   );
 
   for (const key of Object.keys(obj)) {
-    const keyPath = path ? `${path}.${key}` : key;
+    const keyPath = joinPath(path, key);
     if (kept?.has(keyPath) || extras.unrendered?.get(obj)?.has(key)) continue;
     const value = obj[key];
     const isRequired = required.has(key);
+    if (schemaKnown && !isRequired && extras.untouched?.has(keyPath)) {
+      delete obj[key];
+      continue;
+    }
     if (extras.constants?.has(keyPath)) {
       if (schemaKnown && !isRequired) delete obj[key];
       continue;
@@ -2733,20 +2781,6 @@ function getNestedValue(obj, path) {
 }
 
 /**
- * A control's path (`blocks[1].years.2024`) as its segments (['blocks', 1,
- * 'years', '2024']): a bracketed one is a list index, a number; every other is
- * an object key, a string, number-like or not. The one place a path is read:
- * taking any number for an index saved an edited `years.2024` as a list of
- * 2,024 nulls.
- * @param {string} path
- * @returns {Array<string|number>}
- */
-export function pathSegments(path) {
-  return [...path.matchAll(/\[(\d+)\]|[^.[\]]+/g)]
-    .map((match) => (match[1] !== undefined ? Number(match[1]) : match[0]));
-}
-
-/**
  * Set nested value in object using dot notation and array brackets
  */
 function setNestedValue(obj, path, value) {
@@ -2772,7 +2806,7 @@ function setNestedValue(obj, path, value) {
     }
   }
 
-  current[keys[keys.length - 1]] = value;
+  defineOwn(current, keys[keys.length - 1], value);
 }
 
 /**
@@ -2793,6 +2827,7 @@ export function setupFieldHandlers(container, onChange) {
 
   setupFieldWidgets(container, onChange);
   setupArrayHandlers(container, onChange);
+  recordDrawnObjects(container);
 }
 
 /**
@@ -2861,6 +2896,7 @@ function setupBlockHandlers(formElement, onBlockChange) {
 
       // Get the newly added block and expand it
       const newBlockEl = blocksList.lastElementChild;
+      recordDrawnObjects(newBlockEl);
       newBlockEl.classList.remove('collapsed');
       const icon = newBlockEl.querySelector('.block-expand-icon');
       if (icon) icon.textContent = '▼';
@@ -3007,6 +3043,7 @@ function setupArrayHandlers(formElement, onBlockChange) {
       `;
 
       arrayField.insertBefore(newItem, e.target);
+      recordDrawnObjects(newItem);
       if (onBlockChange) onBlockChange();
     }
   });

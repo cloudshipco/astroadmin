@@ -7,6 +7,8 @@
  *     offers both;
  *   - a new entry shows "Choose..." for an enum nobody chose (#99) and saves
  *     no value for it until one is chosen;
+ *   - a key with a dot in it, a list of choices and an untouched optional
+ *     object in a new entry (#112);
  *   - blocks inside a card (#100): opened, added, deleted and dragged in the
  *     item modal with the mouse;
  *   - a warning reads "Order needs a number.", with zod's words folded away
@@ -69,6 +71,9 @@ export const collections = {
     theme: z.enum(['light', 'dark']),
     tone: z.enum(['calm', 'loud']).default('loud'),
     lead: reference('yamlTeam').optional(),
+    'seo.title': z.string().optional(),
+    seo: z.object({ summary: z.string().min(1), index: z.boolean().default(true) }).optional(),
+    kinds: z.array(z.enum(['news', 'event'])).optional(),
     cards: z.array(z.object({ name: z.string(), blocks })),
   }) }),
 };
@@ -194,6 +199,48 @@ try {
     await theme.selectOption('dark');
     const chosen = await waitForSaved('src/content/pages/about.json', (entry) => entry.theme === 'dark', 'the choice was not saved');
     assert.ok(!('align' in chosen), JSON.stringify(chosen));
+  });
+
+  // One page, filled in step by step; each check waits for its own save.
+  const CONTACT = 'src/content/pages/contact.json';
+  const field = (name) => page.locator(`#editorForm [name="${name}"]`);
+
+  await check('a new page is saved without the optional object nobody filled in (#112)', async () => {
+    await (await pickerRows()).filter({ hasText: /new page/i }).click();
+    await page.fill('#newItemSlug', 'contact');
+    await page.click('#newItemCreateBtn');
+    await field('seo.summary').waitFor();
+    assert.ok(await canClick(field('seo.summary')), 'control: the object is there to fill in');
+    await field('title').fill('Contact');
+    const saved = await waitForSaved(CONTACT, (entry) => entry.title === 'Contact', 'the page was not saved');
+    assert.deepEqual(saved, { title: 'Contact', tone: 'loud', cards: [] });
+  });
+
+  await check('a key with a dot in it is saved as that key, not inside the object beside it (#112)', async () => {
+    const box = page.locator('#editorForm .form-group', { has: page.locator('label', { hasText: /^\s*Seo\.title\s*$/ }) }).locator('input, textarea').first();
+    assert.ok(await canClick(box));
+    await box.fill('Dotted');
+    const saved = await waitForSaved(CONTACT, (entry) => entry['seo.title'] === 'Dotted', 'the key was not saved');
+    assert.ok(!('seo' in saved), JSON.stringify(saved));
+    await field('seo.summary').fill('Nested');
+    const both = await waitForSaved(CONTACT, (entry) => entry.seo?.summary === 'Nested', 'the object was not saved once filled in');
+    assert.deepEqual([both['seo.title'], both.seo], ['Dotted', { summary: 'Nested', index: true }]);
+  });
+
+  await check('a row of a list of choices is a select, and its choice is saved (#112)', async () => {
+    const add = page.locator('#editorForm .array-field[data-field="kinds"] > .add-array-item');
+    assert.ok(await canClick(add));
+    await add.click();
+    const first = field('kinds[0]');
+    assert.equal(await first.evaluate((element) => element.tagName), 'SELECT');
+    assert.equal(await optionShown(first), 'Choose...');
+    assert.ok(await canClick(first));
+    await first.selectOption('event');
+    await waitForSaved(CONTACT, (entry) => entry.kinds?.[0] === 'event', 'the choice was not saved');
+    await add.click();
+    await field('kinds[1]').selectOption('news');
+    const saved = await waitForSaved(CONTACT, (entry) => entry.kinds?.length === 2 && entry.kinds[1] === 'news', 'the second choice was not saved');
+    assert.deepEqual(saved, { title: 'Contact', tone: 'loud', cards: [], 'seo.title': 'Dotted', seo: { summary: 'Nested', index: true }, kinds: ['event', 'news'] });
   });
 
   await check('a warning is a sentence; zod\'s words are behind "Technical details"', async () => {

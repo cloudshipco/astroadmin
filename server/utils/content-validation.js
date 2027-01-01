@@ -23,6 +23,7 @@ import { IMAGE_MARKER } from './schema-parser.js';
 import { askSchema } from './ask-schema.js';
 import { findIssues } from './issue-sentences.js';
 import { fileLoaderItems } from './file-loader-items.js';
+import { decodeKeys, joinPath } from '../../ui/field-path.js';
 
 export { fileLoaderItems };
 
@@ -47,11 +48,7 @@ export { fileLoaderItems };
 export function formatIssuePath(issuePath) {
   let formatted = '';
   for (const segment of issuePath) {
-    if (typeof segment === 'number') {
-      formatted += `[${segment}]`;
-    } else {
-      formatted += formatted ? `.${String(segment)}` : String(segment);
-    }
+    formatted = typeof segment === 'number' ? `${formatted}[${segment}]` : joinPath(formatted, segment);
   }
   return formatted;
 }
@@ -241,8 +238,9 @@ function parseFieldPath(candidate) {
     const match = pattern.exec(candidate);
     if (!match) return null;
     if (match[1] !== undefined) {
-      if (!expectName || FORBIDDEN_SEGMENTS.has(match[1])) return null;
-      segments.push(match[1]);
+      const key = decodeKeys(match[1]);
+      if (!expectName || FORBIDDEN_SEGMENTS.has(key)) return null;
+      segments.push(key);
       expectName = false;
     } else if (match[2] !== undefined) {
       // An entry that is itself a list starts at an item: `[0].blocks[1].note`.

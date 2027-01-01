@@ -6,7 +6,8 @@
  * (as <video> thumbnails) while an image field's lists only images; choosing
  * a video autosaves `/images/<file>` to disk; "Upload New" sends a WebM
  * through the real upload route and saves it; an oversized file is refused in
- * the browser before any request; and an untouched entry is never rewritten.
+ * the browser before any request, as is a HEIC photo in the image library
+ * (#111); and an untouched entry is never rewritten.
  *
  * Runs createServer() in this process against a throwaway site (no git, no
  * Astro preview). CHROMIUM_PATH picks the browser, else a downloaded
@@ -216,6 +217,52 @@ try {
     });
     assert.equal(await dialog, 'Upload failed: This field takes a video (MP4 or WebM)');
     assert.equal(uploads.length, uploadsBefore, 'no upload request was sent');
+    await modal.locator('[data-cancel]').click();
+  });
+
+  await check('a HEIC photo chosen in, or dropped on, the image library is refused with what to do, before any upload', async () => {
+    const refusal = 'Upload failed: This is an iPhone HEIC photo, which most web browsers cannot show: export it as a JPEG and upload that. '
+      + 'To take JPEGs from now on, set Settings > Camera > Formats on the iPhone to Most Compatible';
+    const heicPath = path.join(projectRoot, 'IMG_0001.HEIC');
+    fs.copyFileSync(path.join(repoRoot, 'tests/fixtures/location/apple.heic'), heicPath);
+    const nextDialog = () => page.waitForEvent('dialog').then(async (shown) => {
+      const message = shown.message();
+      await shown.dismiss();
+      return message;
+    });
+    const uploadsBefore = uploads.length;
+
+    await imagePicker.locator('[data-browse]').click();
+    await modal.locator('.image-library-item').first().waitFor();
+    const chosen = nextDialog();
+    await modal.locator('[data-file-input]').setInputFiles(heicPath);
+    const chosenMessage = await chosen;
+    const uploadsAfterChoosing = uploads.length;
+
+    const dropped = nextDialog();
+    await page.evaluate(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([new Uint8Array([0, 0, 0, 0])], 'dropped.heic', { type: 'image/heic' }));
+      document.querySelector('#imageLibraryModal [data-upload-zone]').dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+    });
+    const droppedMessage = await dropped;
+    const uploadsAfterDropping = uploads.length;
+    await modal.locator('[data-cancel]').click();
+
+    const direct = nextDialog();
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), imagePicker.locator('[data-upload]').click()]);
+    await chooser.setFiles(heicPath);
+    const directMessage = await direct;
+
+    assert.deepEqual({ chosenMessage, droppedMessage, directMessage }, { chosenMessage: refusal, droppedMessage: refusal, directMessage: refusal });
+    assert.deepEqual([uploadsAfterChoosing, uploadsAfterDropping, uploads.length], [uploadsBefore, uploadsBefore, uploadsBefore], 'no upload request was sent');
+
+    // Positive control: an image through the same file input is uploaded, and counted.
+    await imagePicker.locator('[data-browse]').click();
+    await modal.locator('.image-library-item').first().waitFor();
+    await modal.locator('[data-file-input]').setInputFiles(path.join(projectRoot, 'public/images/still.png'));
+    await modal.locator('.image-library-item.selected[data-url^="/images/still-"]').waitFor();
+    assert.equal(uploads.length, uploadsBefore + 1, 'the upload counter sees a real upload');
     await modal.locator('[data-cancel]').click();
   });
 

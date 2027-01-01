@@ -190,7 +190,7 @@ Body.
   await check('a hidden field and a key with a dot in its name keep their own rules', async () => {
     const text = '---\ntitle: Old\nnote: hidden\na.b: dotted\nextra: x\n---\n';
     assert.equal(await editEntry('loose', 'page.md', text, editTitle, { hidden: ['note', 'a.b'] }), text.replace('Old', 'New'), 'stored values kept');
-    const cleared = await editEntry('loose', 'page.md', text, (form) => form.querySelector('[data-literal-key][name="a.b"]').setAttribute('value', '""'), { hidden: ['a.b'] });
+    const cleared = await editEntry('loose', 'page.md', text, (form) => form.querySelector('[name="a%2Eb"]').setAttribute('value', '""'), { hidden: ['a.b'] });
     assert.ok(!cleared.includes('dotted'), `a changed hidden value does not come back:\n${cleared}`);
   });
 
