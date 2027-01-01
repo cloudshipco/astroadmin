@@ -18,7 +18,8 @@
  * and focuses it.
  */
 
-import { formatLabel, pathSegments, TOP_LEVEL_LIST_KEY } from './form-generator.js';
+import { formatLabel, TOP_LEVEL_LIST_KEY } from './form-generator.js';
+import { decodeKeys, pathSegments } from './field-path.js';
 import { entryDashboardPath } from './entry-urls.js';
 
 const SUMMARY_CLASS = 'entry-problems';
@@ -133,7 +134,7 @@ function technicalDetails(issues) {
   const list = document.createElement('ul');
   for (const issue of reworded) {
     const line = document.createElement('li');
-    line.textContent = `${issue.path || '(the entry)'}: ${issue.message}`;
+    line.textContent = `${decodeKeys(issue.path || '') || '(the entry)'}: ${issue.message}`;
     list.appendChild(line);
   }
   details.append(heading, list);

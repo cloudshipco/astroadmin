@@ -13,8 +13,8 @@
  *     starts at 0, as a required number of the block itself does, so the
  *     object is not saved as `{}`;
  *   - a z.boolean().default(true) is shown ticked and saved true in a new
- *     entry, block, card and list row, and inside an object of each; unticked it saves
- *     false. A stored entry without the key is not given one;
+ *     entry, block, card and list row, and inside a required object of each (an optional
+ *     one left alone is absent: new-optional-object); unticked it saves false. A stored entry without the key is not given one;
  *   - a nullable number the editor left alone in a STORED block keeps its
  *     stored value (control: the rule is for what the DOM produced).
  *
@@ -156,7 +156,7 @@ await check('a new entry holding a number literal keeps the schema order', () =>
   assert.equal(JSON.stringify(fg.extractFormData(form, schema)), '{"title":"X","f":5,"tags":[]}');
 });
 
-const flags = { on: z.boolean().default(true), off: z.boolean().default(false), plain: z.boolean().optional(), maybe: z.boolean().nullable().default(true), inner: z.object({ on: z.boolean().default(true) }).optional() };
+const flags = { on: z.boolean().default(true), off: z.boolean().default(false), plain: z.boolean().optional(), maybe: z.boolean().nullable().default(true), inner: z.object({ on: z.boolean().default(true) }) };
 const flagBlock = z.object({ type: z.literal('flag'), label: z.string(), ...flags });
 const flagPage = z.object({ title: z.string(), ...flags, blocks: z.array(z.discriminatedUnion('type', [flagBlock])).optional(), cards: z.array(z.object({ label: z.string(), ...flags })).optional() });
 const flagSchema = toSchema(flagPage);
