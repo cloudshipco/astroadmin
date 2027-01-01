@@ -1043,6 +1043,12 @@ queue, so the old body is never written back.
   an image keeps its 10MB cap (multer's limit is the video cap, so images are checked
   after); `?for=image-field`, `entry-value` and `entry-file` refuse videos. Caps and
   messages live in `ui/media-kinds.js`, shared with the editor. ~1 s.
+- `bun tests/heic-upload.test.js` — a HEIC photo (#111) through the real upload route: `.heic`
+  and `.heif` in any case, for any picker, get `HEIC_PHOTO` (`ui/media-kinds.js`: what it is
+  and the iPhone setting; `isHeicName` is the one name test, for server and editor) and leave
+  nothing; other unknown types keep the general message. One renamed `.jpg` is refused by its
+  `ftyp` MAJOR brand: an HEVC one, or `mif1`/`msf1` with no `avif`/`avis` listed (an AVIF may
+  have those as its major brand, and uploads). <1 s.
 - `bun tests/video-picker-browser.test.js` — the video picker in the real dashboard
   (Playwright, an existing headless shell; `CHROMIUM_PATH` overrides): a `heroVideo` field's
   library lists only videos and an image field's only images (the modal is SHARED, so a
@@ -1050,6 +1056,8 @@ queue, so the old body is never written back.
   and uploading autosave `/images/<file>`, reopening selects the field's current file, an
   oversized or wrong-kind file is refused before any request (`accept` is only a hint), an
   untouched entry is never rewritten, a wrong-kind file DROPPED on the library says why,
+  a HEIC chosen or dropped says what to do and sends nothing (the server's sentence is the
+  same, so only the request count proves the editor's check),
   and video thumbnails load only once in view (`preload="none"` until then). The video
   picker's value box is a visible text input, so the widget never depends on the stored
   value (a `youtubeVideo` holding an id is still typeable); `.url()` and `image()`

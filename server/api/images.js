@@ -26,6 +26,7 @@ import {
   toPosixPath,
 } from '../utils/glob-files.js';
 import {
+  HEIC_PHOTO,
   IMAGE_EXTENSIONS,
   IMAGE_TOO_LARGE,
   MAX_IMAGE_SIZE,
@@ -33,6 +34,7 @@ import {
   VIDEO_EXTENSIONS,
   VIDEO_TOO_LARGE,
   WRONG_KIND,
+  isHeicName,
   mediaKindOf,
   mediaRefusal,
 } from '../../ui/media-kinds.js';
@@ -314,6 +316,13 @@ const ALLOWED_EXTENSIONS = [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS];
 const MP4_BRANDS = new Set(['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'dash', 'M4V ']);
 const NOT_MP4_VIDEO_BRANDS = new Set(['qt  ', 'mif1', 'msf1', 'heic', 'heix', 'hevc', 'avif', 'avis', 'M4A ', 'M4B ', 'M4P ', 'F4A ']);
 
+// A HEIC is ISO base media with an HEVC major brand, or with HEIF's general
+// one: `mif1` (still) and `msf1` (sequence) name no codec, so an AVIF may have
+// them as its major brand too, and lists `avif` or `avis` beside it (the AVIF
+// specification requires one of those in the ftyp box).
+const HEVC_IMAGE_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'hevm', 'hevs']);
+const GENERAL_HEIF_BRANDS = new Set(['mif1', 'msf1']);
+
 /** The brands of an `ftyp` box at the start of `header`, or null. */
 function ftypBrands(header, bytesRead) {
   if (bytesRead < 16 || header.toString('latin1', 4, 8) !== 'ftyp') return null;
@@ -338,6 +347,18 @@ function ebmlDocType(header, bytesRead) {
   return null;
 }
 
+/** The start of a file, enough for its container's brands or DocType. */
+async function readHeader(filePath) {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const header = Buffer.alloc(128);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return { header, bytesRead };
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Whether a file's first bytes are the container its video extension claims:
  * an `ftyp` box with an MP4 brand (and no still-image, audio or QuickTime
@@ -347,18 +368,21 @@ function ebmlDocType(header, bytesRead) {
  * @param {string} extension - '.mp4' or '.webm'
  */
 async function isVideoContainer(filePath, extension) {
-  const handle = await fs.open(filePath, 'r');
-  try {
-    const header = Buffer.alloc(128);
-    const { bytesRead } = await handle.read(header, 0, header.length, 0);
-    if (extension === '.webm') return ebmlDocType(header, bytesRead) === 'webm';
-    const brands = ftypBrands(header, bytesRead);
-    return Boolean(brands)
-      && !NOT_MP4_VIDEO_BRANDS.has(brands[0])
-      && brands.some((brand) => MP4_BRANDS.has(brand));
-  } finally {
-    await handle.close();
-  }
+  const { header, bytesRead } = await readHeader(filePath);
+  if (extension === '.webm') return ebmlDocType(header, bytesRead) === 'webm';
+  const brands = ftypBrands(header, bytesRead);
+  return Boolean(brands)
+    && !NOT_MP4_VIDEO_BRANDS.has(brands[0])
+    && brands.some((brand) => MP4_BRANDS.has(brand));
+}
+
+/** Whether a file's first bytes are a HEIC photo's, whatever it is named. */
+async function isHeicContent(filePath) {
+  const { header, bytesRead } = await readHeader(filePath);
+  const brands = ftypBrands(header, bytesRead);
+  if (!brands) return false;
+  if (HEVC_IMAGE_BRANDS.has(brands[0])) return true;
+  return GENERAL_HEIF_BRANDS.has(brands[0]) && !brands.includes('avif') && !brands.includes('avis');
 }
 
 /**
@@ -497,7 +521,9 @@ const fileFilter = (req, file, cb) => {
   const ext = path.extname(file.originalname).toLowerCase();
 
   if (!ALLOWED_EXTENSIONS.includes(ext)) {
-    const refusal = new Error(`File type not allowed. Allowed types: ${ALLOWED_EXTENSIONS.join(', ')}`);
+    const refusal = new Error(isHeicName(file.originalname)
+      ? HEIC_PHOTO
+      : `File type not allowed. Allowed types: ${ALLOWED_EXTENSIONS.join(', ')}`);
     refusal.status = 400;
     return cb(refusal, false);
   }
@@ -537,13 +563,15 @@ function upload(req, res, next) {
 }
 
 /**
- * Why a complete upload is refused, or null: an image over the image cap, or
- * a "video" whose bytes are not the container its extension names.
+ * Why a complete upload is refused, or null: an image over the image cap, a
+ * HEIC photo renamed to an image extension, or a "video" whose bytes are not
+ * the container its extension names.
  * @returns {Promise<string|null>}
  */
 async function refuseUpload(file) {
   const refusal = mediaRefusal(file.filename, file.size);
-  if (refusal || mediaKindOf(file.filename) !== 'video') return refusal;
+  if (refusal) return refusal;
+  if (mediaKindOf(file.filename) === 'image') return await isHeicContent(file.path) ? HEIC_PHOTO : null;
   const isVideo = await isVideoContainer(file.path, path.extname(file.filename).toLowerCase());
   return isVideo ? null : 'That file is not an MP4 or WebM video';
 }
