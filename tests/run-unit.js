@@ -62,7 +62,7 @@ const FAST_TESTS = [
   'api-basics', 'api-response', 'login-log', 'rate-limit', 'untrusted-proxy', 'trust-proxy-config', 'cross-origin', 'auth',
   'error-paths', 'image-symlink', 'image-picker-astro', 'image-metadata',
   'image-service',
-  'video-upload', 'git-api', 'git-subdir', 'git-subdir-routes',
+  'video-upload', 'heic-upload', 'git-api', 'git-subdir', 'git-subdir-routes',
   'git-paths-scope', 'git-log-limit', 'git-environment', 'checkout-lock', 'publish-worktrees', 'publish-bodies',
   'publish-message', 'publish-api', 'publish-failure', 'publish-live-status',
   'deploy', 'doctor-coverage', 'doctor-notice',
