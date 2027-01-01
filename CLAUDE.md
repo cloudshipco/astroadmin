@@ -669,6 +669,13 @@ large upload to any express server can stall for good. Most run server-less and 
   by `WRITING_SCHEMA`, as is text with a comma, colon or bracket, which js-yaml 3 quoted: without
   it an edit to one row of a list changes the quoting of the others. Untouched values keep their
   bytes; an unquoted `12:30` passes a `z.string()` warning check and fails a `z.number()`. <1 s.
+- `bun tests/line-endings.test.js` — a save keeps a markdown file's line endings (#112), through the
+  real app, files compared as bytes. A textarea submits LF whatever the file holds, so an LF body
+  sent for a CRLF file says nothing about endings: unchanged lines (the body's, before and after
+  the edit) keep their stored ending, and every line the save writes gets the file's, CRLF where at
+  least half its lines end so (`lineEndingOf`, `bodyWithEndings` in `content-format.js`). The result
+  is still checked by parsing it back, the body compared with its endings, never normalised on
+  both sides. New entries and LF files are as before; JSON keeps its own (`detectJsonStyle`). <1 s.
 - `bun tests/cli-dev.test.js` — `astroadmin dev` starts Astro on the port in
   `preview.url` (warning when it cannot), and stopping it frees that port even when
   Astro 7 detects an agent and would daemonise (`--ignore-lock`). ~15 s; ports 3727,

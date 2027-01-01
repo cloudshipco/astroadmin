@@ -55,12 +55,14 @@ const ORIGINALS = {
 };
 
 for (const [label, original] of Object.entries(ORIGINALS)) {
+  // A CRLF file stays CRLF, its body included (#112).
+  const asStored = (body) => (original?.includes('\r\n') ? body.replace(/\n/g, '\r\n') : body);
   await check(`a body starting with a --- block is written verbatim: ${label}`, async () => {
     const data = original && original.includes('list') ? { title: 'B', list: { a: 1 } } : { title: 'B' };
     const out = await serializeMarkdown(FRONTMATTER_LIKE_BODY, data, original);
     const back = readBack(out);
     assert.deepEqual(back.data, data, out);
-    assert.equal(back.body, FRONTMATTER_LIKE_BODY, out);
+    assert.equal(back.body, asStored(FRONTMATTER_LIKE_BODY), out);
   });
 
   await check(`a body starting with invalid YAML in a --- block saves: ${label}`, async () => {
@@ -68,7 +70,7 @@ for (const [label, original] of Object.entries(ORIGINALS)) {
     const out = await serializeMarkdown(body, { title: 'B' }, original && original.includes('list') ? '---\ntitle: A\n---\nold\n' : original);
     const back = readBack(out);
     assert.deepEqual(back.data, { title: 'B' }, out);
-    assert.equal(back.body, body, out);
+    assert.equal(back.body, asStored(body), out);
   });
 }
 
@@ -100,7 +102,7 @@ await check('a bodyless file whose frontmatter the candidate cannot follow stays
 });
 
 await check('a bodyless CRLF file and a new bodyless entry end at the fence', async () => {
-  assert.equal(await serializeMarkdown('', { title: 'B' }, '---\r\ntitle: A\r\n---\r\n'), '---\ntitle: B\n---\n');
+  assert.equal(await serializeMarkdown('', { title: 'B' }, '---\r\ntitle: A\r\n---\r\n'), '---\r\ntitle: B\r\n---\r\n');
   assert.equal(await serializeMarkdown('', { title: 'B' }, null), '---\ntitle: B\n---\n');
 });
 

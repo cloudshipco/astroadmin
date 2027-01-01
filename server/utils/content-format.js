@@ -16,7 +16,8 @@
  *   says is a date becomes one (content-dates.js): a date-only one is written
  *   unquoted and date-only;
  * - new JSON text uses the file's indentation, and writes arrays of plain
- *   values on one line when the file already does.
+ *   values on one line when the file already does;
+ * - every line keeps its line ending, and new ones get the file's.
  *
  * Every rendering, preserved or plain, is parsed back and compared with the
  * data (and markdown body) it must hold; the first that holds it exactly is
@@ -361,6 +362,49 @@ export function serializeJson(value, originalText = null) {
 }
 
 // ---------------------------------------------------------------------------
+// Markdown line endings
+// ---------------------------------------------------------------------------
+
+/**
+ * The line ending a save gives the lines it writes into a markdown file: what
+ * at least half of the file's lines end with, so CRLF only where there is some.
+ * @returns {'\n'|'\r\n'}
+ */
+function lineEndingOf(text) {
+  const crlf = text.split('\r\n').length - 1;
+  const all = text.split('\n').length - 1;
+  return crlf > 0 && crlf * 2 >= all ? '\r\n' : '\n';
+}
+
+/** A text's lines, each `{text, ending}`; the last has no ending when the text does not end in one. */
+function linesOf(text) {
+  return Array.from(text.matchAll(/([^\r\n]*)(\r\n|\n|\r)|[^\r\n]+$/g), ([whole, line, ending]) => (
+    ending === undefined ? { text: whole, ending: '' } : { text: line, ending }));
+}
+
+/**
+ * The sent body with the stored file's line endings. A textarea submits LF
+ * whatever the file has, so a line's ending says nothing about what the editor
+ * did: the lines before and after the edit keep their stored endings, and those
+ * between get `newline`. Only endings differ from what was sent, except
+ * that a last line without one is given one, as every saved body is.
+ */
+function bodyWithEndings(sent, stored, newline) {
+  const sentLines = linesOf(sent);
+  const storedLines = linesOf(stored);
+  const shorter = Math.min(sentLines.length, storedLines.length);
+  const shift = storedLines.length - sentLines.length;
+  let start = 0;
+  while (start < shorter && sentLines[start].text === storedLines[start].text) start++;
+  let end = sentLines.length;
+  while (end > start && end + shift > start && sentLines[end - 1].text === storedLines[end - 1 + shift].text) end--;
+  return sentLines.map(({ text }, index) => {
+    const kept = index < start ? storedLines[index] : index >= end ? storedLines[index + shift] : null;
+    return text + (kept?.ending || newline);
+  }).join('');
+}
+
+// ---------------------------------------------------------------------------
 // Markdown frontmatter
 // ---------------------------------------------------------------------------
 
@@ -371,23 +415,24 @@ const TOP_LEVEL_KEY = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#'"\-?:,[\]
  * and every indented (or `- ` sequence) line after it; blank and comment lines
  * after a key are kept apart as the gap before the next one. Returns null for
  * anything this does not follow (flow mappings, anchors at the top level,
- * complex keys, duplicate keys).
+ * complex keys, duplicate keys). A CRLF line keeps its `\r`, as its last character.
  */
 function splitTopLevelKeys(yamlText) {
   const lines = yamlText.split('\n');
   const preamble = [];
   /** @type {Array<{key: string, body: string[], gap: string[]}>} */
   const segments = [];
-  for (const line of lines) {
+  for (const wholeLine of lines) {
+    const line = wholeLine.replace(/\r$/, '');
     const current = segments[segments.length - 1];
     if (line.trim() === '' || /^\s*#/.test(line)) {
-      (current ? current.gap : preamble).push(line);
+      (current ? current.gap : preamble).push(wholeLine);
       continue;
     }
     if (/^[ \t]/.test(line) || /^- /.test(line) || line === '-') {
       if (!current) return null;
       // An indented line after a comment gap belongs to the value: fold the gap in.
-      current.body.push(...current.gap, line);
+      current.body.push(...current.gap, wholeLine);
       current.gap = [];
       continue;
     }
@@ -395,7 +440,7 @@ function splitTopLevelKeys(yamlText) {
     if (!match) return null;
     const key = match[1] !== undefined ? match[1].replace(/\\(.)/g, '$1') : match[2] !== undefined ? match[2].replace(/''/g, "'") : match[3].trim();
     if (segments.some((segment) => segment.key === key)) return null;
-    segments.push({ key, body: [line], gap: [] });
+    segments.push({ key, body: [wholeLine], gap: [] });
   }
   return { preamble, segments };
 }
@@ -417,6 +462,10 @@ function withNewline(text) {
   return text.endsWith('\n') ? text : `${text}\n`;
 }
 
+/**
+ * Whether a document parses back to `data` and `body`. The body is compared
+ * byte for byte, line endings included (bar a missing final newline).
+ */
 function frontmatterMatches(text, data, body) {
   try {
     const parsed = parseFrontmatter(text);
@@ -430,6 +479,8 @@ function frontmatterMatches(text, data, body) {
  * Serialise a markdown entry as the replacement for `originalRaw`: keys in
  * their original order, unchanged keys in their original text, dates kept as
  * dates. Without an original (a new entry) the whole data is dumped afresh.
+ * Where the original has CRLF line endings, lines that did not change keep
+ * theirs and the others get the file's (lineEndingOf).
  * @param {string} body
  * @param {Object} data
  * @param {string|null} originalRaw
@@ -453,12 +504,23 @@ export async function serializeMarkdown(body, data, originalRaw = null, { schema
   try {
     original = parseFrontmatter(originalRaw);
   } catch {
-    return firstFaithful(plainDocuments(data, text), data, text);
+    original = null;
   }
+  const hasCrlf = originalRaw.includes('\r\n');
+  const newline = lineEndingOf(originalRaw);
+  const wantedBody = hasCrlf ? bodyWithEndings(text, original?.content ?? '', newline) : text;
+  if (withNewline(wantedBody.replace(/\r\n?/g, '\n')) !== withNewline(text.replace(/\r\n?/g, '\n'))) {
+    throw new Error('Giving the body the line endings of its file changed its text');
+  }
+  if (original === null) return firstFaithful(plainDocuments(data, wantedBody, newline), data, wantedBody);
+
   const originalData = original.data || {};
   noteDateOnlyText(originalData, String(original.matter || ''));
   const intended = orderLike(originalData, await datesAsStored(originalData, data, schemas));
-  return firstFaithful([...preservingDocuments(original, originalRaw, intended, text), ...plainDocuments(intended, text)], intended, text);
+  return firstFaithful([
+    ...preservingDocuments(original, originalRaw, intended, wantedBody, newline),
+    ...plainDocuments(intended, wantedBody, newline),
+  ], intended, wantedBody);
 }
 
 /**
@@ -466,20 +528,23 @@ export async function serializeMarkdown(body, data, originalRaw = null, { schema
  * after the closing fence: a frontmatter-only file reads back as body '', and
  * writing that as a newline added a blank line on every save (#71).
  */
-function frontmatterDocument(yamlText, body) {
-  return `---\n${yamlText}\n---\n${body === '' ? '' : withNewline(body)}`;
+function frontmatterDocument(yamlText, body, newline = '\n') {
+  const frontmatter = `---\n${yamlText}\n---\n`;
+  return frontmatter.replaceAll('\n', newline) + (body === '' ? '' : withNewline(body));
 }
 
 /**
  * The whole data dumped afresh. First gray-matter's own layout (the dumped
  * YAML trimmed; no block at all for empty data); then the layout that keeps
- * the dump's trailing newlines, which a final keep-chomp (`|+`) scalar needs,
- * and an explicit empty block, which a body that starts with `---` needs.
+ * the dump's trailing newlines, which a final keep-chomp (`|+`) scalar needs
+ * (in CRLF, where the newline before the closing fence counts as one of them,
+ * all but the last), and an explicit empty block, which a body that starts
+ * with `---` needs.
  */
-function plainDocuments(data, body) {
-  if (Object.keys(data).length === 0) return [withNewline(body), `---\n---\n${withNewline(body)}`];
+function plainDocuments(data, body, newline = '\n') {
+  if (Object.keys(data).length === 0) return [withNewline(body), `---${newline}---${newline}${withNewline(body)}`];
   const dumped = yamlEngine.stringify(data);
-  return [frontmatterDocument(dumped.trim(), body), frontmatterDocument(dumped, body)];
+  return [dumped.trim(), dumped, dumped.replace(/\n$/, '')].map((yamlText) => frontmatterDocument(yamlText, body, newline));
 }
 
 /**
@@ -487,10 +552,18 @@ function plainDocuments(data, body) {
  * trailing blank lines, then exactly as the original ended (a final keep-chomp
  * scalar owns those blank lines).
  */
-function preservingDocuments(original, originalRaw, intended, body) {
-  if (originalRaw.includes('\r') || !originalRaw.startsWith('---\n') || Object.keys(intended).length === 0) return [];
+function preservingDocuments(original, originalRaw, intended, body, newline) {
+  const fence = originalRaw.match(/^---\r?\n/)?.[0];
+  if (fence === undefined || Object.keys(intended).length === 0) return [];
+  // A lone \r is a line break to YAML, but not to what follows.
+  if (originalRaw.includes('\r') && !originalRaw.includes('\r\n')) return [];
   const originalData = original.data || {};
-  const split = splitTopLevelKeys(String(original.matter || '').replace(/^\n/, ''));
+  const yamlText = String(original.matter || '');
+  // Joined with \n: a CRLF line ends in its own \r (gray-matter leaves the one
+  // before the closing fence; frontmatter that is never closed has none).
+  const carriageReturn = newline === '\r\n' ? '\r' : '';
+  const isClosed = originalRaw.length > `---${yamlText}`.length;
+  const split = splitTopLevelKeys(yamlText.replace(/^\r?\n/, '') + (isClosed ? '' : carriageReturn));
   if (!split || split.segments.length !== Object.keys(originalData).length) return [];
   const byKey = new Map(split.segments.map((segment) => [segment.key, segment]));
 
@@ -500,13 +573,17 @@ function preservingDocuments(original, originalRaw, intended, body) {
     if (segment && hasOwn(originalData, key) && sameValue(originalData[key], value)) {
       lines.push(...segment.body);
     } else {
-      lines.push(dumpKey(key, value));
+      lines.push(...dumpKey(key, value).split('\n').map((line) => line + carriageReturn));
     }
     if (segment) lines.push(...segment.gap);
   }
-  const untidied = frontmatterDocument(lines.join('\n'), body);
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-  return [frontmatterDocument(lines.join('\n'), body), untidied];
+  // What followed the closing `---`: gray-matter's `matter` is the text
+  // between the fences, without the newline before the closing one.
+  const closing = originalRaw.slice(`---${yamlText}\n---`.length).match(/^\r?\n/)?.[0] ?? newline;
+  const documentOf = () => `${fence}${lines.join('\n')}\n---${closing}${body === '' ? '' : withNewline(body)}`;
+  const untidied = documentOf();
+  while (lines.length > 0 && /^\r?$/.test(lines[lines.length - 1])) lines.pop();
+  return [documentOf(), untidied];
 }
 
 /**

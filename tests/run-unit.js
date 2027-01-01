@@ -46,7 +46,7 @@ const FAST_TESTS = [
   'schema-parser-isolation', 'two-zods', 'nested-dates', 'file-object-collection',
   'single-entry', 'card-blocks', 'plain-warnings', 'unrendered-keys', 'library-images-plugin',
   'field-paths', 'single-entry-translations',
-  'content-files', 'content-round-trip', 'yaml-version', 'serializer-fidelity', 'save-body', 'save-order',
+  'content-files', 'content-round-trip', 'yaml-version', 'line-endings', 'serializer-fidelity', 'save-body', 'save-order',
   'file-entry-id', 'file-entry-keys', 'export-files', 'import-files',
   'form-generator', 'collection-label', 'extract-fields', 'untouched-fields', 'untouched-structure',
   'primitive-top-level-array', 'modal-item-save', 'legacy-alt', 'new-block-values', 'literal-fields', 'unique-ids', 'clean-nullable', 'blank-optional-round-trip', 'refused-blanks',
